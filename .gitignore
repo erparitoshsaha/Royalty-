@@ -1,0 +1,14 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Runtime generated server store (contains generated sessionSecret & local user/demo store)
+server/data/
+
+# Environment & local temp directories
+.env
+.env.*
+.tmp-*
+*.log
+.DS_Store
+Thumbs.db

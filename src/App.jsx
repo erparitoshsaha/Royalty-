@@ -1,0 +1,1278 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownToLine,
+  Bell,
+  CalendarDays,
+  CircleHelp,
+  Database,
+  Disc3,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Globe2,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Search,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Tag,
+  UploadCloud,
+  Users,
+  Wallet,
+} from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { getCountryDisplayName } from "./schema/metadataSchema";
+import { computeAnalytics } from "./utils/analytics";
+import {
+  commitDatasetOnServer,
+  fetchExportWorkbookData,
+  fetchRoyaltySummary,
+  fetchRoyaltyTransactions,
+  fetchSession,
+  getCsvExportDownloadUrl,
+  logoutSession,
+  restoreDemoDatasetOnServer,
+} from "./utils/apiClient";
+import { formatCount, formatScaledDecimal } from "./utils/decimal";
+import {
+  exportRoyaltyPdf,
+  exportWorkbookXlsx,
+} from "./utils/exports";
+import {
+  OverviewCharts,
+  RoyaltyAnalyticsView,
+} from "./components/AnalyticsSection";
+import AdminUsersPanel from "./components/AdminUsersPanel";
+import BreakdownTable from "./components/BreakdownTable";
+import ImportWorkflow from "./components/ImportWorkflow";
+import LoginPortal from "./components/LoginPortal";
+import TransactionTable from "./components/TransactionTable";
+
+const EMPTY_ANALYTICS = computeAnalytics([]);
+const EMPTY_FILTER_OPTIONS = {
+  countries: [],
+  labels: [],
+  userIds: [],
+  productTypes: [],
+  songs: [],
+  artists: [],
+  isrcs: [],
+  months: [],
+};
+
+const ADMIN_NAV = [
+  { label: "Overview", icon: LayoutDashboard },
+  { label: "Royalty Analytics", icon: Activity },
+  { label: "Country Breakdown", icon: Globe2 },
+  { label: "Transactions", icon: Wallet },
+  { label: "Reports & Exports", icon: FileSpreadsheet },
+  { label: "User Management", icon: Users },
+  { label: "Import History", icon: CalendarDays },
+];
+
+const USER_NAV = [
+  { label: "Overview", icon: LayoutDashboard },
+  { label: "Royalty Analytics", icon: Activity },
+  { label: "Country Breakdown", icon: Globe2 },
+  { label: "Transactions", icon: Wallet },
+  { label: "Reports & Exports", icon: FileSpreadsheet },
+];
+
+function App() {
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionInfo, setSessionInfo] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+
+  const [datasetInfo, setDatasetInfo] = useState({
+    sourceType: "loading",
+    dataClassification: "demo",
+    isDemo: true,
+    label: "Loading Active Dataset...",
+    fileName: "Metadata-Format.csv",
+    importedAt: null,
+  });
+  const [analytics, setAnalytics] = useState(EMPTY_ANALYTICS);
+  const [filterOptions, setFilterOptions] = useState(EMPTY_FILTER_OPTIONS);
+  const [matchedCount, setMatchedCount] = useState(0);
+  const [authorizedCount, setAuthorizedCount] = useState(0);
+  const [mappingStatus, setMappingStatus] = useState("ADMIN_ALL_RECORDS");
+  const [importHistory, setImportHistory] = useState([]);
+
+  // Server-paginated transaction slice
+  const [txRows, setTxRows] = useState([]);
+  const [txPage, setTxPage] = useState(1);
+  const [txPageSize, setTxPageSize] = useState(15);
+  const [txTotalPages, setTxTotalPages] = useState(1);
+  const [txSortKey, setTxSortKey] = useState("royalty");
+  const [txSortDir, setTxSortDir] = useState("desc");
+
+  const [dataError, setDataError] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+
+  const [page, setPage] = useState("Overview");
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  // Filters scoped server-side
+  const [countryFilter, setCountryFilter] = useState("ALL");
+  const [labelFilter, setLabelFilter] = useState("ALL");
+  const [userIdFilter, setUserIdFilter] = useState("ALL");
+  const [productTypeFilter, setProductTypeFilter] = useState("ALL");
+  const [songFilter, setSongFilter] = useState("ALL");
+  const [artistFilter, setArtistFilter] = useState("ALL");
+  const [isrcFilter, setIsrcFilter] = useState("ALL");
+  const [royaltyMonthFilter, setRoyaltyMonthFilter] = useState("ALL");
+  const [query, setQuery] = useState("");
+
+  const activeFilters = useMemo(
+    () => ({
+      country: countryFilter,
+      label: labelFilter,
+      userId: userIdFilter,
+      productType: productTypeFilter,
+      song: songFilter,
+      artist: artistFilter,
+      isrc: isrcFilter,
+      royaltyMonth: royaltyMonthFilter,
+      q: query,
+    }),
+    [
+      countryFilter,
+      labelFilter,
+      userIdFilter,
+      productTypeFilter,
+      songFilter,
+      artistFilter,
+      isrcFilter,
+      royaltyMonthFilter,
+      query,
+    ]
+  );
+
+  const isAdmin = currentUser?.role === "ADMIN";
+  const nav = isAdmin ? ADMIN_NAV : USER_NAV;
+
+  const resetFilters = useCallback(() => {
+    setCountryFilter("ALL");
+    setLabelFilter("ALL");
+    setUserIdFilter("ALL");
+    setProductTypeFilter("ALL");
+    setSongFilter("ALL");
+    setArtistFilter("ALL");
+    setIsrcFilter("ALL");
+    setRoyaltyMonthFilter("ALL");
+    setQuery("");
+    setTxPage(1);
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    setSessionLoading(true);
+    try {
+      const s = await fetchSession();
+      setSessionInfo(s);
+      setCurrentUser(s.authenticated ? s.user : null);
+      if (s.datasetMeta) setDatasetInfo(s.datasetMeta);
+    } catch (err) {
+      setDataError(err.message || "Unable to connect to backend API.");
+    } finally {
+      setSessionLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSession();
+  }, [refreshSession]);
+
+  const loadSummaryAndTransactions = useCallback(async () => {
+    if (!currentUser) return;
+    setDataError("");
+    try {
+      const [sumRes, txRes] = await Promise.all([
+        fetchRoyaltySummary(activeFilters),
+        fetchRoyaltyTransactions(activeFilters, {
+          sortKey: txSortKey,
+          sortDir: txSortDir,
+          page: txPage,
+          pageSize: txPageSize,
+        }),
+      ]);
+      setAnalytics(sumRes.analytics || EMPTY_ANALYTICS);
+      setFilterOptions(sumRes.filterOptions || EMPTY_FILTER_OPTIONS);
+      setMatchedCount(sumRes.matchedCount || 0);
+      setAuthorizedCount(sumRes.authorizedCount || 0);
+      setMappingStatus(sumRes.mappingStatus || "ADMIN_ALL_RECORDS");
+      if (sumRes.datasetMeta) setDatasetInfo(sumRes.datasetMeta);
+      if (Array.isArray(sumRes.importHistory)) {
+        setImportHistory(sumRes.importHistory);
+      }
+
+      setTxRows(txRes.rows || []);
+      setTxTotalPages(txRes.totalPages || 1);
+      if (txRes.page && txRes.page !== txPage) {
+        setTxPage(txRes.page);
+      }
+    } catch (err) {
+      if (err.status === 401) {
+        setCurrentUser(null);
+        return;
+      }
+      setDataError(err.message || "Failed to load authorized royalty data.");
+    }
+  }, [currentUser, activeFilters, txSortKey, txSortDir, txPage, txPageSize]);
+
+  useEffect(() => {
+    loadSummaryAndTransactions();
+  }, [loadSummaryAndTransactions]);
+
+  const handleNavigate = (nextPage) => {
+    setPage(nextPage);
+    if (nextPage === "Transactions" && txPageSize === 15) {
+      setTxPageSize(50);
+      setTxPage(1);
+    } else if (nextPage === "Overview" && txPageSize === 50) {
+      setTxPageSize(15);
+      setTxPage(1);
+    }
+    setMobileOpen(false);
+  };
+
+  const handleAuthenticated = async (user) => {
+    resetFilters();
+    setPage("Overview");
+    setCurrentUser(user);
+    await refreshSession();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutSession();
+    } finally {
+      setCurrentUser(null);
+      setAnalytics(EMPTY_ANALYTICS);
+      setTxRows([]);
+      setMatchedCount(0);
+      setAuthorizedCount(0);
+      resetFilters();
+      await refreshSession();
+    }
+  };
+
+  const handleCommitImport = async (filePayload, importMode, dataClassification) => {
+    const res = await commitDatasetOnServer(filePayload, importMode, dataClassification);
+    resetFilters();
+    await refreshSession();
+    await loadSummaryAndTransactions();
+    return res;
+  };
+
+  const handleRestoreDemo = async () => {
+    setDataError("");
+    try {
+      await restoreDemoDatasetOnServer();
+      resetFilters();
+      await refreshSession();
+      await loadSummaryAndTransactions();
+    } catch (err) {
+      setDataError(err.message || "Failed to restore demo CSV.");
+    }
+  };
+
+  const activeFilterCount =
+    (countryFilter !== "ALL" ? 1 : 0) +
+    (labelFilter !== "ALL" ? 1 : 0) +
+    (userIdFilter !== "ALL" ? 1 : 0) +
+    (productTypeFilter !== "ALL" ? 1 : 0) +
+    (songFilter !== "ALL" ? 1 : 0) +
+    (artistFilter !== "ALL" ? 1 : 0) +
+    (isrcFilter !== "ALL" ? 1 : 0) +
+    (royaltyMonthFilter !== "ALL" ? 1 : 0) +
+    (query.trim() ? 1 : 0);
+
+  const filterSummary = useMemo(() => {
+    const parts = [];
+    if (!isAdmin && currentUser?.mappedUserIds?.length) {
+      parts.push(`Account Scope=${currentUser.mappedUserIds.join(", ")}`);
+    }
+    if (countryFilter !== "ALL") parts.push(`Country=${countryFilter}`);
+    if (labelFilter !== "ALL") parts.push(`Label=${labelFilter}`);
+    if (userIdFilter !== "ALL") parts.push(`User ID=${userIdFilter}`);
+    if (productTypeFilter !== "ALL") parts.push(`Product Type=${productTypeFilter}`);
+    if (songFilter !== "ALL") parts.push(`Song=${songFilter}`);
+    if (artistFilter !== "ALL") parts.push(`Artist=${artistFilter}`);
+    if (isrcFilter !== "ALL") parts.push(`ISRC=${isrcFilter}`);
+    if (royaltyMonthFilter !== "ALL") parts.push(`Royalty Month=${royaltyMonthFilter}`);
+    if (query.trim()) parts.push(`Search="${query.trim()}"`);
+    return parts.join(" | ");
+  }, [
+    isAdmin,
+    currentUser,
+    countryFilter,
+    labelFilter,
+    userIdFilter,
+    productTypeFilter,
+    songFilter,
+    artistFilter,
+    isrcFilter,
+    royaltyMonthFilter,
+    query,
+  ]);
+
+  const handleExportExcel = async () => {
+    setExportBusy(true);
+    setDataError("");
+    try {
+      const wbData = await fetchExportWorkbookData(activeFilters);
+      exportWorkbookXlsx({
+        rows: wbData.rows,
+        analytics: wbData.analytics,
+        datasetInfo: wbData.datasetMeta || datasetInfo,
+        filterSummary,
+      });
+    } catch (err) {
+      setDataError(err.message || "Excel export failed.");
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const url = getCsvExportDownloadUrl(activeFilters);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = datasetInfo?.isDemo
+      ? "TKD_DEMO_Royalty_Transactions.csv"
+      : "TKD_Royalty_Transactions.csv";
+    link.click();
+  };
+
+  const handleExportPdf = () =>
+    exportRoyaltyPdf({ analytics, datasetInfo, filterSummary });
+
+  const countryChartData = useMemo(
+    () =>
+      analytics.byCountry.slice(0, 15).map((c) => ({
+        code: c.code,
+        name: c.name,
+        royalty: c.royaltyNum,
+        royaltyScaled: c.royaltyScaled,
+        streams: c.streams,
+        count: c.count,
+      })),
+    [analytics]
+  );
+
+  if (sessionLoading) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card">
+          <div className="empty">Connecting to TKD Royalty Analytics server...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginPortal sessionInfo={sessionInfo} onAuthenticated={handleAuthenticated} />
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileOpen ? "open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Disc3 size={20} />
+          </div>
+          <div>
+            <strong>TKD Royalty</strong>
+            <span>{isAdmin ? "Admin Control Portal" : "Customer Royalty Portal"}</span>
+          </div>
+          <button
+            type="button"
+            className="mobile-close"
+            onClick={() => setMobileOpen(false)}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="nav-section">
+          {isAdmin ? "ADMINISTRATION" : "MY ROYALTY PORTAL"}
+        </div>
+        <nav className="nav">
+          {nav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                className={`nav-item ${page === item.label ? "active" : ""}`}
+                onClick={() => handleNavigate(item.label)}
+              >
+                <Icon size={18} />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="help-box">
+            <CircleHelp size={18} />
+            <div>
+              <b>{isAdmin ? "Admin Dataset Scope" : "Account Scope"}</b>
+              <span>
+                {isAdmin
+                  ? `${formatCount(authorizedCount)} records (${
+                      datasetInfo.isDemo ? "Demo CSV" : "Production CSV"
+                    })`
+                  : mappingStatus === "UNMAPPED_PENDING"
+                  ? "Pending Admin User ID mapping"
+                  : `${formatCount(authorizedCount)} authorized records`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                handleNavigate(isAdmin ? "User Management" : "Reports & Exports")
+              }
+            >
+              {isAdmin ? "Manage users & mappings" : "Export my reports"}
+            </button>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              className="nav-item"
+              onClick={() => handleNavigate("Reports & Exports")}
+            >
+              <Settings size={18} />
+              Import / Replace CSV
+            </button>
+          )}
+          <button
+            type="button"
+            className="nav-item"
+            onClick={handleLogout}
+          >
+            <LogOut size={18} />
+            Sign out / Switch user
+          </button>
+        </div>
+      </aside>
+
+      {mobileOpen && (
+        <div className="scrim" onClick={() => setMobileOpen(false)} />
+      )}
+
+      <main className="main">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="hamburger"
+              aria-label="Open navigation"
+              onClick={() => setMobileOpen(true)}
+            >
+              <Menu size={20} />
+            </button>
+            <div className="crumb">
+              Pages <span>/</span> <b>{page}</b>
+            </div>
+          </div>
+          <div className="top-actions">
+            <span className={`role-pill ${isAdmin ? "admin" : "user"}`}>
+              {currentUser.role}
+            </span>
+            {currentUser.isDevAccount && <span className="dev-tag">DEV TEST ACCOUNT</span>}
+            {isAdmin ? (
+              <button
+                type="button"
+                className="secondary-btn compact"
+                onClick={() => handleNavigate("Reports & Exports")}
+              >
+                <UploadCloud size={14} /> Import / Replace CSV
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="secondary-btn compact"
+                onClick={() => handleNavigate("Reports & Exports")}
+              >
+                <Download size={14} /> My Exports
+              </button>
+            )}
+            <button type="button" className="icon-btn" aria-label="Notifications">
+              <Bell size={18} />
+              {mappingStatus === "UNMAPPED_PENDING" && <i />}
+            </button>
+            <div className="avatar">
+              {(currentUser.displayName || "TK").slice(0, 2).toUpperCase()}
+            </div>
+            <div className="profile">
+              <b>{currentUser.displayName}</b>
+              <span>
+                {currentUser.email} ·{" "}
+                {isAdmin
+                  ? "All dataset records"
+                  : currentUser.mappedUserIds?.length
+                  ? `Mapped: ${currentUser.mappedUserIds.join(", ")}`
+                  : "Unmapped (0 rows)"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="secondary-btn compact"
+              onClick={handleLogout}
+              title="Sign out and switch Admin / User account"
+            >
+              <LogOut size={14} /> Switch
+            </button>
+          </div>
+        </header>
+
+        <div className="content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">
+                {datasetInfo?.isDemo
+                  ? "TKD ROYALTY PORTAL · DEMO WORKING DATASET (NON-PRODUCTION)"
+                  : "TKD ROYALTY PORTAL · PRODUCTION DATASET"}
+              </div>
+              <h1>{page}</h1>
+              <p>
+                {isAdmin
+                  ? "Administrator dashboard across all royalty metadata records, user accounts, and CSV/Excel imports."
+                  : "Customer analytics view strictly scoped on the backend to your assigned metadata User ID records."}
+              </p>
+            </div>
+            <div className="heading-actions">
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => handleNavigate("User Management")}
+                >
+                  <Users size={16} /> User Management
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={handleExportExcel}
+                disabled={matchedCount === 0 || exportBusy}
+              >
+                <Download size={16} /> {exportBusy ? "Preparing..." : "Export Excel"}
+              </button>
+            </div>
+          </div>
+
+          {datasetInfo?.isDemo && (
+            <div className="demo-warning-strip" role="status">
+              <AlertTriangle size={18} />
+              <div>
+                <b>DEMO DATA ACTIVE ({formatCount(datasetInfo?.summary?.validCount || 8460)} RECORDS FROM Metadata-Format.csv) — NON-PRODUCTION TESTING</b>
+                <span>
+                  {" "}
+                  This dataset and all dev test accounts are active for development and role
+                  verification. Demo User IDs are not real production customer account IDs. When real
+                  production data arrives, Admin can replace this dataset without rebuilding.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Active Dataset Banner */}
+          <div className={`dataset-banner ${datasetInfo?.sourceType || "demo-working"}`}>
+            <div className="dataset-banner-info">
+              <Database size={18} />
+              <div>
+                <div className="dataset-title-row">
+                  <span
+                    className={`dataset-pill ${
+                      datasetInfo?.isDemo ? "demo-working" : "production-imported"
+                    }`}
+                  >
+                    {datasetInfo?.isDemo
+                      ? "DEMO WORKING DATASET"
+                      : "PRODUCTION DATASET ACTIVE"}
+                  </span>
+                  <b>{datasetInfo?.fileName || "Metadata-Format.csv"}</b>
+                  <span className="dataset-count">
+                    ({formatCount(authorizedCount)} authorized records for {currentUser.role}
+                    {isAdmin ? "" : ` · scoped from backend`})
+                  </span>
+                </div>
+                <small>
+                  {isAdmin
+                    ? datasetInfo?.isDemo
+                      ? "All 8,460 rows of Metadata-Format.csv are loaded and active across all Admin analytics, tables, filters, and exports."
+                      : `Production dataset imported ${
+                          datasetInfo?.importedAt
+                            ? new Date(datasetInfo.importedAt).toLocaleString()
+                            : ""
+                        }. Separated from demo data.`
+                    : mappingStatus === "UNMAPPED_PENDING"
+                    ? "Your dev test account does not yet have a mapped metadata User ID. Contact an Administrator to assign records."
+                    : `Showing only royalty records matching your mapped metadata User ID(s): ${currentUser.mappedUserIds.join(
+                        ", "
+                      )}.`}
+                </small>
+              </div>
+            </div>
+            <div className="dataset-banner-actions">
+              {isAdmin && datasetInfo?.sourceType !== "demo-working" && (
+                <button
+                  type="button"
+                  className="secondary-btn compact"
+                  onClick={handleRestoreDemo}
+                >
+                  Restore 8,460 Demo CSV
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="secondary-btn compact"
+                  onClick={() => handleNavigate("Reports & Exports")}
+                >
+                  <UploadCloud size={14} /> Replace / Import CSV
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!isAdmin && mappingStatus === "UNMAPPED_PENDING" && (
+            <div className="vps-blocker-card" style={{ marginBottom: 14 }}>
+              <div className="vps-blocker-head">
+                <ShieldCheck size={18} />
+                <div>
+                  <b>Account Access Pending Administrator Mapping</b>
+                  <span>
+                    You are authenticated as <b>{currentUser.email}</b>, but no metadata User ID
+                    is currently assigned to your account. For security, 0 records are exposed.
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {dataError && (
+            <div className="warning-banner" style={{ marginBottom: 14 }}>
+              <AlertTriangle size={16} />
+              <span>{dataError}</span>
+            </div>
+          )}
+
+          {/* Global Filters Bar (ignored on User Management & Import History views) */}
+          {page !== "User Management" && page !== "Import History" && (
+            <div className="filter-bar">
+              <div className="filter-title">
+                <SlidersHorizontal size={15} />
+                <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+              </div>
+
+              <select
+                aria-label="Filter by Country"
+                value={countryFilter}
+                onChange={(e) => {
+                  setCountryFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Countries ({filterOptions.countries.length})
+                </option>
+                {filterOptions.countries.map((c) => {
+                  const region = getCountryDisplayName(c);
+                  return (
+                    <option key={c} value={c}>
+                      {region && region !== c ? `${c} — ${region}` : c}
+                    </option>
+                  );
+                })}
+              </select>
+
+              <select
+                aria-label="Filter by Label"
+                value={labelFilter}
+                onChange={(e) => {
+                  setLabelFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Labels ({filterOptions.labels.length})
+                </option>
+                {filterOptions.labels.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by User ID"
+                value={userIdFilter}
+                onChange={(e) => {
+                  setUserIdFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Authorized User IDs ({filterOptions.userIds.length})
+                </option>
+                {filterOptions.userIds.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by Product Type"
+                value={productTypeFilter}
+                onChange={(e) => {
+                  setProductTypeFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Product Types ({filterOptions.productTypes.length})
+                </option>
+                {filterOptions.productTypes.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by Song"
+                value={songFilter}
+                onChange={(e) => {
+                  setSongFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Songs ({filterOptions.songs.length})
+                </option>
+                {filterOptions.songs.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by Artist"
+                value={artistFilter}
+                onChange={(e) => {
+                  setArtistFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All Artists ({filterOptions.artists.length})
+                </option>
+                {filterOptions.artists.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by ISRC"
+                value={isrcFilter}
+                onChange={(e) => {
+                  setIsrcFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                <option value="ALL">
+                  All ISRCs ({filterOptions.isrcs.length})
+                </option>
+                {filterOptions.isrcs.map((i) => (
+                  <option key={i} value={i}>
+                    {i}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by Royalty Month"
+                value={royaltyMonthFilter}
+                disabled={filterOptions.months.length === 0}
+                onChange={(e) => {
+                  setRoyaltyMonthFilter(e.target.value);
+                  setTxPage(1);
+                }}
+              >
+                {filterOptions.months.length === 0 ? (
+                  <option value="ALL">Royalty Month: Data not available</option>
+                ) : (
+                  <>
+                    <option value="ALL">
+                      All Months ({filterOptions.months.length})
+                    </option>
+                    {filterOptions.months.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+
+              <div className="filter-search">
+                <Search size={14} />
+                <input
+                  aria-label="Global search"
+                  placeholder="Quick search..."
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setTxPage(1);
+                  }}
+                />
+              </div>
+
+              <button type="button" className="reset-btn" onClick={resetFilters}>
+                Reset
+              </button>
+            </div>
+          )}
+
+          {page === "User Management" && isAdmin ? (
+            <AdminUsersPanel
+              datasetMeta={datasetInfo}
+              onMappingChanged={() => {
+                refreshSession();
+                loadSummaryAndTransactions();
+              }}
+            />
+          ) : page === "Reports & Exports" ? (
+            <section className="reports-page-stack">
+              <div className="panel report-panel">
+                <div className="tkd-panel-head">
+                  <div className="tkd-head-left">
+                    <div className="tkd-icon-badge pink">
+                      <FileSpreadsheet size={22} />
+                    </div>
+                    <div className="tkd-head-titles">
+                      <h2>{isAdmin ? "Export filtered royalty reports" : "Export my authorized reports"}</h2>
+                      <p>
+                        Exports reflect strictly your authorized dataset ({formatCount(matchedCount)}{" "}
+                        matching transactions{filterSummary ? ` · ${filterSummary}` : ""}).
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <div className="export-grid">
+                  <div className="export-card">
+                    <div>
+                      <b>Excel Workbook (.xlsx)</b>
+                      <span>
+                        6 sheets: Summary, Country Breakdown, Label Breakdown, Product Type Breakdown,
+                        Track Breakdown, and 21-column Transactions.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={handleExportExcel}
+                      disabled={matchedCount === 0 || exportBusy}
+                    >
+                      <ArrowDownToLine size={15} /> {exportBusy ? "Building..." : "Export Excel"}
+                    </button>
+                  </div>
+                  <div className="export-card">
+                    <div>
+                      <b>Source Metadata CSV (.csv)</b>
+                      <span>
+                        Exact 21-column CSV stream generated server-side from authorized filtered rows.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={handleExportCsv}
+                      disabled={matchedCount === 0}
+                    >
+                      <ArrowDownToLine size={15} /> Export 21-Col CSV
+                    </button>
+                  </div>
+                  <div className="export-card">
+                    <div>
+                      <b>Royalty Summary PDF (.pdf)</b>
+                      <span>
+                        Printable report with summary metrics, active filters, Country, Label, Product Type, and Top Tracks.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={handleExportPdf}
+                      disabled={matchedCount === 0}
+                    >
+                      <FileText size={15} /> Export PDF Report
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {isAdmin && (
+                <ImportWorkflow
+                  existingCount={authorizedCount}
+                  datasetInfo={datasetInfo}
+                  onCommitImport={handleCommitImport}
+                  onRestoreDemo={handleRestoreDemo}
+                  importHistory={importHistory}
+                />
+              )}
+            </section>
+          ) : page === "Import History" && isAdmin ? (
+            <div className="panel report-panel">
+              <div className="tkd-panel-head">
+                <div className="tkd-head-left">
+                  <div className="tkd-icon-badge dark">
+                    <CalendarDays size={22} />
+                  </div>
+                  <div className="tkd-head-titles">
+                    <h2>Import history</h2>
+                    <p>Server-side import and dataset restoration log.</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => handleNavigate("Reports & Exports")}
+                >
+                  <UploadCloud size={15} /> Import new file
+                </button>
+              </div>
+              {importHistory.length > 0 ? (
+                importHistory.map((x, i) => (
+                  <div className="import-row" key={`${x.when}-${i}`}>
+                    <FileSpreadsheet size={18} />
+                    <div>
+                      <b>{x.name}</b>
+                      <span>
+                        {new Date(x.when).toLocaleString()} · {formatCount(x.added)} valid added
+                        {x.invalid ? ` · ${formatCount(x.invalid)} invalid rejected` : ""}
+                        {x.duplicates ? ` · ${formatCount(x.duplicates)} duplicates skipped` : ""}
+                        {" · "}Class: {x.classification || "demo"} · Mode: {x.mode || "replace"}
+                        {x.actor ? ` · By: ${x.actor}` : ""}
+                      </span>
+                    </div>
+                    <span className="status approved">{x.result}</span>
+                  </div>
+                ))
+              ) : (
+                <div className="empty">No import history entries recorded.</div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="stats-grid">
+                <Stat
+                  title="Total Streams"
+                  value={formatCount(analytics.totalStreams)}
+                  icon={Activity}
+                  variant="orange"
+                  hint={`${formatCount(analytics.recordCount)} filtered records · raw Stream count`}
+                />
+                <Stat
+                  title="Total Royalty"
+                  value={formatScaledDecimal(analytics.totalRoyaltyScaled, {
+                    minDecimals: 2,
+                    maxDecimals: 4,
+                  })}
+                  icon={Wallet}
+                  variant="pink"
+                  hint={`Exact: ${formatScaledDecimal(analytics.totalRoyaltyScaled, {
+                    minDecimals: 2,
+                    maxDecimals: 8,
+                  })} · No currency assumed`}
+                />
+                <Stat
+                  title="Countries"
+                  value={formatCount(analytics.byCountry.length)}
+                  icon={Globe2}
+                  variant="blue"
+                  hint="Territories with royalty activity"
+                />
+                <Stat
+                  title="Labels"
+                  value={formatCount(analytics.byLabel.length)}
+                  icon={Tag}
+                  variant="dark"
+                  hint={`${analytics.byProductType.length} Product Types · ${analytics.byUserId.length} User IDs`}
+                />
+                <Stat
+                  title="Tracks"
+                  value={formatCount(analytics.byTrack.length)}
+                  icon={Disc3}
+                  variant="blue"
+                  hint={`${formatCount(analytics.byArtist.length)} Artists · ${formatCount(analytics.byAlbum.length)} Albums`}
+                />
+              </div>
+
+              <div className="metrics-note">
+                <ShieldCheck size={15} />
+                <span>
+                  <b>Data Integrity Rules Active:</b> Royalty values have no currency column and
+                  display without an invented currency symbol.
+                  {analytics.emptyColumnHeaders.length > 0 &&
+                    ` Blank source columns (${analytics.emptyColumnHeaders.join(", ")}) render as N/A.`}
+                  {analytics.upcScientificCount > 0 &&
+                    ` ${formatCount(analytics.upcScientificCount)} rows preserve scientific-notation upc values verbatim.`}
+                </span>
+              </div>
+
+              {page === "Overview" && (
+                <>
+                  <OverviewCharts analytics={analytics} />
+                  <TransactionTable
+                    rows={txRows}
+                    compact
+                    title={isAdmin ? "Royalty transactions (All Records)" : "My Royalty transactions"}
+                    subtitle={`Showing filtered records (${formatCount(matchedCount)} matching). Click Details on any row to view all 21 source columns.`}
+                    searchQuery={query}
+                    onSearchChange={(qVal) => {
+                      setQuery(qVal);
+                      setTxPage(1);
+                    }}
+                    serverTotalRows={matchedCount}
+                    serverPage={txPage}
+                    serverTotalPages={txTotalPages}
+                    serverPageSize={txPageSize}
+                    serverSortKey={txSortKey}
+                    serverSortDir={txSortDir}
+                    onServerPageChange={setTxPage}
+                    onServerPageSizeChange={(sz) => {
+                      setTxPageSize(sz);
+                      setTxPage(1);
+                    }}
+                    onServerSortChange={(k, d) => {
+                      setTxSortKey(k);
+                      setTxSortDir(d);
+                      setTxPage(1);
+                    }}
+                    onExportCsv={handleExportCsv}
+                    onExportExcel={handleExportExcel}
+                    onViewAll={() => handleNavigate("Transactions")}
+                  />
+                </>
+              )}
+
+              {page === "Royalty Analytics" && (
+                <RoyaltyAnalyticsView analytics={analytics} />
+              )}
+
+              {page === "Country Breakdown" && (
+                <div className="analytics-stack">
+                  <section className="panel trend-panel">
+                    <div className="tkd-panel-head">
+                      <div className="tkd-head-left">
+                        <div className="tkd-icon-badge blue">
+                          <Globe2 size={22} />
+                        </div>
+                        <div className="tkd-head-titles">
+                          <h2>Royalty distribution across countries (Top 15)</h2>
+                          <p>
+                            Grouped by source `Country` ISO code alongside regional display names.
+                          </p>
+                        </div>
+                      </div>
+                      <span className="chart-label">
+                        {analytics.byCountry.length} COUNTRIES
+                      </span>
+                    </div>
+                    <ResponsiveContainer width="100%" height={250}>
+                      <BarChart
+                        data={countryChartData}
+                        margin={{ top: 12, right: 14, left: 6, bottom: 10 }}
+                      >
+                        <CartesianGrid stroke="#eceff3" vertical={false} />
+                        <XAxis
+                          dataKey="code"
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "#344767", fontSize: 11 }}
+                        />
+                        <YAxis
+                          axisLine={false}
+                          tickLine={false}
+                          tick={{ fill: "#7b809a", fontSize: 10 }}
+                        />
+                        <Tooltip
+                          formatter={(val) => [
+                            Number(val).toLocaleString("en-US", { maximumFractionDigits: 6 }),
+                            "Royalty",
+                          ]}
+                          labelFormatter={(code) => `${code} · ${getCountryDisplayName(code)}`}
+                        />
+                        <Bar dataKey="royalty" fill="#1e88e5" radius={[5, 5, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </section>
+
+                  <BreakdownTable
+                    title="Country-wise Royalty Breakdown"
+                    subtitle="All territories matching the active filters."
+                    rows={analytics.byCountry}
+                    getRowKey={(r) => r.code}
+                    searchPlaceholder="Search country code or name..."
+                    pageSizeDefault={25}
+                    columns={[
+                      {
+                        key: "code",
+                        label: "Country",
+                        sortType: "string",
+                        render: (r) => <span className="code-pill">{r.code}</span>,
+                      },
+                      {
+                        key: "name",
+                        label: "Region Name",
+                        sortType: "string",
+                        render: (r) => <b>{r.name}</b>,
+                      },
+                      {
+                        key: "count",
+                        label: "Transactions",
+                        sortType: "number",
+                        render: (r) => formatCount(r.count),
+                      },
+                      {
+                        key: "uniqueTracks",
+                        label: "Unique Tracks",
+                        sortType: "number",
+                        render: (r) => formatCount(r.uniqueTracks),
+                      },
+                      {
+                        key: "uniqueLabels",
+                        label: "Labels",
+                        sortType: "number",
+                        render: (r) => formatCount(r.uniqueLabels),
+                      },
+                      {
+                        key: "topProductType",
+                        label: "Top Product Type",
+                        sortType: "string",
+                        render: (r) => (
+                          <span className="type-pill neutral">{r.topProductType || "—"}</span>
+                        ),
+                      },
+                      {
+                        key: "streams",
+                        label: "Streams",
+                        sortType: "number",
+                        render: (r) => formatCount(r.streams),
+                      },
+                      {
+                        key: "royaltyScaled",
+                        label: "Total Royalty",
+                        sortType: "bigint",
+                        render: (r) => (
+                          <b>
+                            {formatScaledDecimal(r.royaltyScaled, {
+                              minDecimals: 2,
+                              maxDecimals: 8,
+                            })}
+                          </b>
+                        ),
+                      },
+                      {
+                        key: "sharePct",
+                        label: "Share %",
+                        sortType: "number",
+                        render: (r) => `${r.sharePct.toFixed(2)}%`,
+                      },
+                    ]}
+                    footnote="Totals are decimal-safe raw source sums without assumed currency conversion."
+                  />
+                </div>
+              )}
+
+              {page === "Transactions" && (
+                <TransactionTable
+                  rows={txRows}
+                  title={isAdmin ? "Full Royalty Transactions Ledger" : "My Authorized Transactions"}
+                  subtitle={`Showing ${formatCount(matchedCount)} matching records out of ${formatCount(
+                    authorizedCount
+                  )} authorized records. Toggle 'All 21 cols' or click Details on any row.`}
+                  searchQuery={query}
+                  onSearchChange={(qVal) => {
+                    setQuery(qVal);
+                    setTxPage(1);
+                  }}
+                  serverTotalRows={matchedCount}
+                  serverPage={txPage}
+                  serverTotalPages={txTotalPages}
+                  serverPageSize={txPageSize}
+                  serverSortKey={txSortKey}
+                  serverSortDir={txSortDir}
+                  onServerPageChange={setTxPage}
+                  onServerPageSizeChange={(sz) => {
+                    setTxPageSize(sz);
+                    setTxPage(1);
+                  }}
+                  onServerSortChange={(k, d) => {
+                    setTxSortKey(k);
+                    setTxSortDir(d);
+                    setTxPage(1);
+                  }}
+                  onExportCsv={handleExportCsv}
+                  onExportExcel={handleExportExcel}
+                />
+              )}
+            </>
+          )}
+
+          <footer>
+            © 2026 TKD. Royalty analytics portal <span>·</span>{" "}
+            {datasetInfo?.isDemo
+              ? "Active Demo Working Dataset (Metadata-Format.csv — Non-Production)"
+              : "Production Dataset Mode"}{" "}
+            <span>·</span> Server-enforced RBAC
+          </footer>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Stat({ title, value, icon: Icon, hint, variant = "blue" }) {
+  return (
+    <div className="stat-card">
+      <div className="stat-card-top">
+        <div className={`tkd-icon-badge sm ${variant}`}>
+          <Icon size={20} />
+        </div>
+        <div className="stat-meta">
+          <span>{title}</span>
+          <strong>{value}</strong>
+        </div>
+      </div>
+      <div className="stat-card-divider" />
+      <small>{hint}</small>
+    </div>
+  );
+}
+
+export default App;

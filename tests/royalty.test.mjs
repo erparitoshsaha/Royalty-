@@ -1,0 +1,695 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import * as XLSXNamespace from "xlsx";
+const XLSX = XLSXNamespace.default || XLSXNamespace;
+if (typeof XLSX.set_fs === "function") XLSX.set_fs(fs);
+import {
+  METADATA_HEADERS,
+  recordToSourceObject,
+} from "../src/schema/metadataSchema.js";
+import {
+  parseDecimalToScaled,
+  formatScaledDecimal,
+  scaledToExactString,
+} from "../src/utils/decimal.js";
+import { parseCsvText, serializeCsv } from "../src/utils/csvParser.js";
+import {
+  parseAndValidateFile,
+  exportRejectedRowsCsv,
+} from "../src/utils/importer.js";
+import { computeAnalytics } from "../src/utils/analytics.js";
+import {
+  exportWorkbookXlsx,
+  exportMetadataCsv,
+  exportRoyaltyPdf,
+} from "../src/utils/exports.js";
+import { filterTransactions } from "../src/utils/filters.js";
+import {
+  getStorageDbName,
+  filterAllowedDatasetForClassification,
+  saveDatasetState,
+} from "../src/utils/storage.js";
+import { createStandaloneServer } from "../server/index.js";
+
+const ROOT = process.cwd();
+const REF_CSV_PATH = path.join(ROOT, "public", "Metadata-Format.csv");
+
+function makeFileMock(name, bufferOrStr) {
+  const buf = Buffer.isBuffer(bufferOrStr)
+    ? bufferOrStr
+    : Buffer.from(String(bufferOrStr), "utf8");
+  return {
+    name,
+    text: async () => buf.toString("utf8"),
+    arrayBuffer: async () =>
+      buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+  };
+}
+
+test("decimal arithmetic preserves micro-royalty precision without IEEE-754 drift", () => {
+  const a = parseDecimalToScaled("0.00000009");
+  const b = parseDecimalToScaled("9e-8");
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(a.scaled, b.scaled);
+  assert.equal(scaledToExactString(a.scaled), "0.00000009");
+
+  const p1 = parseDecimalToScaled("0.1").scaled;
+  const p2 = parseDecimalToScaled("0.2").scaled;
+  assert.equal(
+    formatScaledDecimal(p1 + p2, { minDecimals: 2, maxDecimals: 8 }),
+    "0.30"
+  );
+  assert.equal(parseDecimalToScaled("not-a-number").ok, false);
+});
+
+test("imports all 8,460 records from Metadata-Format.csv and matches independent CSV calculations", async () => {
+  const rawText = fs.readFileSync(REF_CSV_PATH, "utf8");
+  const rawLines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const rawHeader = rawLines[0].split(",");
+  assert.deepEqual(rawHeader, METADATA_HEADERS);
+  const rawRows = rawLines.slice(1).map((l) => l.split(","));
+  assert.equal(rawRows.length, 8460);
+
+  const SCALE = 10n ** 12n;
+  let indStreams = 0;
+  let indRoyalty = 0n;
+  const indCountries = new Map();
+  const indLabels = new Map();
+  const indProductTypes = new Map();
+  const indArtists = new Map();
+  const indSongs = new Map();
+
+  for (const r of rawRows) {
+    const st = Number(r[12]);
+    const [intP, fracP = ""] = r[13].trim().split(".");
+    const roy = BigInt(intP) * SCALE + BigInt(fracP.padEnd(12, "0").slice(0, 12));
+    indStreams += st;
+    indRoyalty += roy;
+    const add = (m, k) => {
+      const cur = m.get(k) || { st: 0, roy: 0n, cnt: 0 };
+      cur.st += st;
+      cur.roy += roy;
+      cur.cnt += 1;
+      m.set(k, cur);
+    };
+    add(indCountries, r[0]);
+    add(indLabels, r[1]);
+    add(indProductTypes, r[4]);
+    add(indArtists, r[8]);
+    add(indSongs, `${r[6]}::${r[7]}`);
+  }
+
+  const sortDesc = (m) =>
+    [...m.entries()].sort((a, b) =>
+      a[1].roy > b[1].roy ? -1 : a[1].roy < b[1].roy ? 1 : 0
+    );
+
+  const imported = await parseAndValidateFile(
+    makeFileMock("Metadata-Format.csv", rawText),
+    [],
+    "replace"
+  );
+  assert.equal(imported.totalRecords, 8460);
+  assert.equal(imported.validCount, 8460);
+  assert.equal(imported.invalidCount, 0);
+  assert.equal(imported.duplicateCount, 0);
+  assert.equal(imported.upcScientificCount, 8422);
+  assert.equal(imported.upcEmptyCount, 38);
+  assert.deepEqual(imported.emptyColumns, [
+    "Language",
+    "Genre",
+    "Mood",
+    "Release Date",
+    "Royalty Month",
+    "DSP (Platform)",
+    "DSP ID",
+  ]);
+
+  const analytics = computeAnalytics(imported.validRecords);
+  assert.equal(analytics.recordCount, 8460);
+  assert.equal(analytics.totalStreams, indStreams);
+  assert.equal(analytics.totalStreams, 1208059);
+  assert.equal(analytics.totalRoyaltyScaled, indRoyalty);
+  assert.equal(scaledToExactString(analytics.totalRoyaltyScaled), "57151.4283465");
+
+  // Dimensions & empty fields
+  assert.equal(analytics.byCountry.length, 150);
+  assert.equal(analytics.byLabel.length, 70);
+  assert.equal(analytics.byUserId.length, 69);
+  assert.equal(analytics.byProductType.length, 68);
+  assert.equal(analytics.byTrack.length, 426);
+  assert.equal(analytics.byArtist.length, 265);
+  assert.equal(analytics.byComposer.length, 277);
+  assert.equal(analytics.byAlbum.length, 406);
+  assert.equal(analytics.byDsp.length, 0);
+  assert.equal(analytics.byLanguage.length, 0);
+  assert.equal(analytics.byGenre.length, 0);
+  assert.equal(analytics.byMood.length, 0);
+  assert.equal(analytics.byRoyaltyMonth.length, 0);
+
+  // Identifiers preserved as strings
+  for (const r of imported.validRecords) {
+    assert.equal(typeof r.upc, "string");
+    assert.equal(typeof r.isrc, "string");
+  }
+
+  // Top 10 match across every ranked dimension
+  const topCountries = sortDesc(indCountries);
+  const topLabels = sortDesc(indLabels);
+  const topPts = sortDesc(indProductTypes);
+  const topArtists = sortDesc(indArtists);
+  const topSongs = sortDesc(indSongs);
+
+  for (let i = 0; i < 10; i++) {
+    assert.equal(analytics.byCountry[i].code, topCountries[i][0]);
+    assert.equal(analytics.byCountry[i].royaltyScaled, topCountries[i][1].roy);
+    assert.equal(analytics.byCountry[i].streams, topCountries[i][1].st);
+
+    assert.equal(analytics.byLabel[i].name, topLabels[i][0]);
+    assert.equal(analytics.byLabel[i].royaltyScaled, topLabels[i][1].roy);
+
+    assert.equal(analytics.byProductType[i].code, topPts[i][0]);
+    assert.equal(analytics.byProductType[i].royaltyScaled, topPts[i][1].roy);
+
+    assert.equal(analytics.byArtist[i].name, topArtists[i][0]);
+    assert.equal(analytics.byArtist[i].royaltyScaled, topArtists[i][1].roy);
+    assert.equal(analytics.byArtist[i].streams, topArtists[i][1].st);
+
+    assert.equal(
+      `${analytics.byTrack[i].isrc}::${analytics.byTrack[i].song}`,
+      topSongs[i][0]
+    );
+    assert.equal(analytics.byTrack[i].royaltyScaled, topSongs[i][1].roy);
+    assert.equal(analytics.byTrack[i].streams, topSongs[i][1].st);
+  }
+});
+
+test("validates rows, flags duplicates using 21-field key, and preserves distinct payouts", async () => {
+  const dirtyCsv = [
+    METADATA_HEADERS.join(","),
+    "IN,3300 Records,True Knock Industries Pvt. Ltd.,3300 Records,A,8.91E+12,INK542407105,Sabata,God's Armour,Jimmy Nyondo,Sabata,Jimmy Nyondo,1,0.0209264,,,,,,,",
+    // Same track metadata, different Royalty -> distinct valid transaction
+    "IN,3300 Records,True Knock Industries Pvt. Ltd.,3300 Records,A,8.91E+12,INK542407105,Sabata,God's Armour,Jimmy Nyondo,Sabata,Jimmy Nyondo,1,0.0500000,,,,,,,",
+    // Exact 21-field duplicate -> caught as duplicate
+    "IN,3300 Records,True Knock Industries Pvt. Ltd.,3300 Records,A,8.91E+12,INK542407105,Sabata,God's Armour,Jimmy Nyondo,Sabata,Jimmy Nyondo,1,0.0209264,,,,,,,",
+    // Invalid row -> bad country, decimal stream, negative royalty
+    "INVALID,3300 Records,True Knock Industries Pvt. Ltd.,3300 Records,A,8.91E+12,INK542407105,Sabata,God's Armour,Jimmy Nyondo,Sabata,Jimmy Nyondo,1.5,-2.0,,,,,,,",
+  ].join("\n");
+
+  const res = await parseAndValidateFile(makeFileMock("dirty.csv", dirtyCsv), [], "replace");
+  assert.equal(res.totalRecords, 4);
+  assert.equal(res.validCount, 2);
+  assert.equal(res.duplicateCount, 1);
+  assert.equal(res.invalidCount, 1);
+  assert.equal(res.rejectedRows.length, 2);
+
+  // Append mode against existing records detects overlap
+  const appendRes = await parseAndValidateFile(
+    makeFileMock("dirty.csv", dirtyCsv),
+    res.validRecords,
+    "append"
+  );
+  assert.equal(appendRes.validCount, 0);
+  assert.equal(appendRes.duplicateCount, 3);
+  assert.equal(appendRes.invalidCount, 1);
+});
+
+test("populates DSP, Language, Genre, Mood, and Royalty Month dynamically when provided", async () => {
+  const populatedCsv = [
+    METADATA_HEADERS.join(","),
+    "IN,Label A,User A,UID 1,A,8910000000001,INK54AUDIT01,Song 1,Artist 1,Comp 1,Alb 1,Prod 1,100,10.25,Hindi,Pop,Upbeat,2026-01-15,2026-10,Spotify,DSP-1",
+    "US,Label B,User A,UID 2,P,8910000000002,INK54AUDIT02,Song 2,Artist 2,Comp 2,Alb 1,Prod 2,50,14.75,English,Indie,Calm,2026-02-10,2026-11,Apple Music,DSP-2",
+  ].join("\n");
+
+  const res = await parseAndValidateFile(makeFileMock("populated.csv", populatedCsv), [], "replace");
+  assert.equal(res.validCount, 2);
+  const analytics = computeAnalytics(res.validRecords);
+  assert.equal(analytics.byDsp.length, 2);
+  assert.equal(analytics.byLanguage.length, 2);
+  assert.equal(analytics.byGenre.length, 2);
+  assert.equal(analytics.byMood.length, 2);
+  assert.equal(analytics.byRoyaltyMonth.length, 2);
+  assert.equal(analytics.byAlbum[0].artists, "Artist 1, Artist 2");
+});
+
+test("supports 21-column and legacy 8-column Excel imports and full filtered exports", async () => {
+  const rawText = fs.readFileSync(REF_CSV_PATH, "utf8");
+  const imported = await parseAndValidateFile(
+    makeFileMock("Metadata-Format.csv", rawText),
+    [],
+    "replace"
+  );
+
+  // Filter Country=IN & Product Type=A
+  const filtered = imported.validRecords.filter(
+    (r) => r.country === "IN" && r.productType === "A"
+  );
+  assert.equal(filtered.length, 260);
+  const filteredAnalytics = computeAnalytics(filtered);
+  assert.equal(filteredAnalytics.totalStreams, 75190);
+  assert.equal(scaledToExactString(filteredAnalytics.totalRoyaltyScaled), "3019.52418734");
+
+  // CSV serialization preserves all 21 headers & scientific upc
+  const csvOut = serializeCsv(
+    METADATA_HEADERS,
+    filtered.map(recordToSourceObject)
+  );
+  const csvGrid = parseCsvText(csvOut);
+  assert.equal(csvGrid.length, 261);
+  assert.deepEqual(csvGrid[0].cells, METADATA_HEADERS);
+  assert.equal(csvGrid[1].cells[5], "8.91E+12");
+
+  // Legacy 8-column Excel mapping works without breaking 21-col pipeline
+  const legacyWs = XLSX.utils.json_to_sheet([
+    {
+      "Transaction ID": "TKD-9001",
+      "Transaction Date": "2026-11-17",
+      Country: "India",
+      "Country Code": "IN",
+      "Royalty Type": "A",
+      "Royalty Amount": 42.5,
+      Currency: "INR",
+      "Transaction Status": "Approved",
+    },
+  ]);
+  const legacyWb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(legacyWb, legacyWs, "Sheet1");
+  const legacyBuf = XLSX.write(legacyWb, { type: "buffer", bookType: "xlsx" });
+  const legacyRes = await parseAndValidateFile(
+    makeFileMock("legacy.xlsx", legacyBuf),
+    [],
+    "replace"
+  );
+  assert.equal(legacyRes.legacyMapped, true);
+  assert.equal(legacyRes.validCount, 1);
+
+  // Verify browser export functions execute cleanly with mocked DOM anchors in temp dir
+  const downloads = [];
+  const prevUrlCreate = globalThis.URL.createObjectURL;
+  const prevUrlRevoke = globalThis.URL.revokeObjectURL;
+  const prevDoc = globalThis.document;
+  globalThis.URL.createObjectURL = (blob) => {
+    downloads.push({ blob });
+    return "blob:test";
+  };
+  globalThis.URL.revokeObjectURL = () => {};
+  globalThis.document = {
+    createElement: () => ({ href: "", download: "", click() {} }),
+  };
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-test-"));
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(tmpDir);
+    exportMetadataCsv({ rows: filtered });
+    exportRoyaltyPdf({
+      analytics: filteredAnalytics,
+      datasetInfo: {
+        sourceType: "demo-fixture",
+        isDemo: true,
+        label: "DEMO / SAMPLE DATA ONLY (Dev Fixture)",
+        fileName: "Metadata-Format.csv",
+      },
+      filterSummary: "Country=IN | Product Type=A",
+    });
+    exportWorkbookXlsx({
+      rows: filtered,
+      analytics: filteredAnalytics,
+      datasetInfo: {
+        sourceType: "demo-fixture",
+        isDemo: true,
+        label: "DEMO / SAMPLE DATA ONLY (Dev Fixture)",
+        fileName: "Metadata-Format.csv",
+      },
+      filterSummary: "Country=IN | Product Type=A",
+    });
+    exportRejectedRowsCsv(
+      await parseAndValidateFile(
+        makeFileMock(
+          "err.csv",
+          `${METADATA_HEADERS.join(",")}\nBAD,L,U,UID,A,,ISRC1,S,Art,,,,1,1,,,,,,,`
+        ),
+        [],
+        "replace"
+      )
+    );
+    assert.ok(downloads.length >= 2);
+    assert.ok(fs.existsSync(path.join(tmpDir, "TKD_Royalty_Report.pdf")));
+    assert.ok(fs.existsSync(path.join(tmpDir, "TKD_Royalty_Report.xlsx")));
+    const wbCheck = XLSX.readFile(path.join(tmpDir, "TKD_Royalty_Report.xlsx"));
+    assert.deepEqual(wbCheck.SheetNames, [
+      "Summary",
+      "Country Breakdown",
+      "Label Breakdown",
+      "Product Type Breakdown",
+      "Track Breakdown",
+      "Transactions",
+    ]);
+    const summaryOut = XLSX.utils.sheet_to_json(wbCheck.Sheets.Summary, {
+      defval: "",
+      raw: false,
+    });
+    assert.match(String(summaryOut[0].Value || ""), /DEMO WORKING DATASET/);
+    const txOut = XLSX.utils.sheet_to_json(wbCheck.Sheets.Transactions, {
+      defval: "",
+      raw: false,
+    });
+    assert.equal(txOut.length, 260);
+    assert.equal(txOut[0].upc, "8.91E+12");
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    globalThis.URL.createObjectURL = prevUrlCreate;
+    globalThis.URL.revokeObjectURL = prevUrlRevoke;
+    globalThis.document = prevDoc;
+  }
+});
+
+test("maintains active 8,460 demo CSV while separating demo and production storage classifications", async () => {
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "public", "Metadata-Format.csv")),
+    true,
+    "Active 8,460-record Metadata-Format.csv must be restored in public/"
+  );
+
+  assert.notEqual(getStorageDbName("demo"), getStorageDbName("production"));
+  assert.equal(
+    filterAllowedDatasetForClassification({ isDemo: true, records: [{}] }, "production"),
+    null
+  );
+  assert.equal(
+    filterAllowedDatasetForClassification(
+      { dataClassification: "demo", records: [{}] },
+      "production"
+    ),
+    null
+  );
+  assert.ok(
+    filterAllowedDatasetForClassification({ isDemo: true, records: [{}] }, "demo")
+  );
+
+  await assert.rejects(
+    () =>
+      saveDatasetState(
+        { sourceType: "demo-working", isDemo: true, records: [] },
+        { classification: "production" }
+      ),
+    /Blocked.*production/i
+  );
+});
+
+test("enforces multi-user Admin/User RBAC, User ID scoping, mapping conflicts, and clean production replacement on backend HTTP server", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-srv-"));
+  const storeFilePath = path.join(tmpDir, "tkd-store.json");
+  const srv = createStandaloneServer({
+    storeFilePath,
+    csvFixturePath: REF_CSV_PATH,
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function apiReq(reqPath, { method = "GET", cookie = "", body } = {}) {
+    const res = await fetch(`${baseUrl}${reqPath}`, {
+      method,
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    const nextCookie = setCookie ? setCookie.split(";")[0] : cookie;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json, text, cookie: nextCookie };
+  }
+
+  try {
+    // 1. Health shows all 8,460 demo records restored on startup
+    const health = await apiReq("/api/health");
+    assert.equal(health.status, 200);
+    assert.equal(health.json.totalRecords, 8460);
+    assert.equal(health.json.datasetMeta.isDemo, true);
+    assert.equal(health.json.datasetMeta.dataClassification, "demo");
+
+    // 2. Unauthenticated requests blocked with 401
+    assert.equal((await apiReq("/api/royalty/summary")).status, 401);
+    assert.equal((await apiReq("/api/royalty/transactions")).status, 401);
+    assert.equal((await apiReq("/api/royalty/export/csv")).status, 401);
+    assert.equal((await apiReq("/api/admin/users")).status, 401);
+
+    // 3. Admin login gets all 8,460 rows + exact totals + filter matching
+    const adminLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.json.user.role, "ADMIN");
+    const adminCookie = adminLogin.cookie;
+
+    const adminSum = await apiReq("/api/royalty/summary", { cookie: adminCookie });
+    assert.equal(adminSum.status, 200);
+    assert.equal(adminSum.json.authorizedCount, 8460);
+    assert.equal(adminSum.json.analytics.recordCount, 8460);
+    assert.equal(adminSum.json.analytics.totalStreams, 1208059);
+    assert.equal(adminSum.json.analytics.totalRoyaltyScaled, "57151428346500000");
+
+    const adminTx = await apiReq("/api/royalty/transactions?country=IN&productType=A&page=1&pageSize=15", {
+      cookie: adminCookie,
+    });
+    assert.equal(adminTx.status, 200);
+    assert.equal(adminTx.json.totalRows, 260);
+    assert.equal(adminTx.json.rows.length, 15);
+
+    // Verify shared filterTransactions agrees
+    const csvExport = await apiReq("/api/royalty/export/csv?country=IN&productType=A", {
+      cookie: adminCookie,
+    });
+    assert.equal(csvExport.status, 200);
+    assert.equal(parseCsvText(csvExport.text).length, 261);
+
+    // 4. User A ("HR Music") strict scoping + cross-user & admin blocking
+    const userALogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "user1@tkd.dev", password: "UserDemo#2026" },
+    });
+    assert.equal(userALogin.status, 200);
+    assert.equal(userALogin.json.user.role, "USER");
+    const userACookie = userALogin.cookie;
+
+    const userASum = await apiReq("/api/royalty/summary", { cookie: userACookie });
+    assert.equal(userASum.status, 200);
+    assert.equal(userASum.json.authorizedCount, 867);
+    assert.equal(userASum.json.analytics.recordCount, 867);
+    assert.equal(userASum.json.analytics.totalStreams, 336805);
+    assert.equal(userASum.json.analytics.totalRoyaltyScaled, "14135077301110000");
+    assert.deepEqual(userASum.json.filterOptions.userIds, ["HR Music"]);
+    assert.equal(userASum.json.totalDatasetCount, undefined);
+
+    // Attempting to view User B's User ID or call Admin routes returns 403
+    assert.equal(
+      (await apiReq("/api/royalty/summary?userId=True%20Knock%20Digital", { cookie: userACookie })).status,
+      403
+    );
+    assert.equal(
+      (await apiReq("/api/royalty/transactions?userId=True%20Knock%20Digital", { cookie: userACookie })).status,
+      403
+    );
+    assert.equal(
+      (await apiReq("/api/royalty/export/csv?userId=True%20Knock%20Digital", { cookie: userACookie })).status,
+      403
+    );
+    assert.equal((await apiReq("/api/admin/users", { cookie: userACookie })).status, 403);
+    assert.equal(
+      (await apiReq("/api/admin/dataset/restore-demo", { method: "POST", cookie: userACookie })).status,
+      403
+    );
+
+    // 5. Unmapped user receives 0 rows & UNMAPPED_PENDING
+    const pendingLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "pending@tkd.dev", password: "UserDemo#2026" },
+    });
+    const pendingSum = await apiReq("/api/royalty/summary", { cookie: pendingLogin.cookie });
+    assert.equal(pendingSum.status, 200);
+    assert.equal(pendingSum.json.mappingStatus, "UNMAPPED_PENDING");
+    assert.equal(pendingSum.json.authorizedCount, 0);
+    assert.equal(pendingSum.json.analytics.recordCount, 0);
+
+    // 6. Admin prevents accidental duplicate User ID assignment unless confirmed, creates dev user
+    const dupRes = await apiReq("/api/admin/users", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        email: "newpartner@tkd.dev",
+        displayName: "New Dev Partner",
+        password: "Partner#2026",
+        role: "USER",
+        mappedUserIds: ["HR Music"],
+      },
+    });
+    assert.equal(dupRes.status, 409);
+
+    const createOk = await apiReq("/api/admin/users", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        email: "newpartner@tkd.dev",
+        displayName: "New Dev Partner",
+        password: "Partner#2026",
+        role: "USER",
+        mappedUserIds: ["Chaman Lehri Productions"],
+      },
+    });
+    assert.equal(createOk.status, 201);
+
+    const partnerLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "newpartner@tkd.dev", password: "Partner#2026" },
+    });
+    const partnerSum = await apiReq("/api/royalty/summary", { cookie: partnerLogin.cookie });
+    assert.equal(partnerSum.json.authorizedCount, 416);
+    assert.equal(partnerSum.json.analytics.totalStreams, 29061);
+
+    // Admin inspects individual user analytics cleanly
+    const indAnalytics = await apiReq(
+      `/api/admin/users/${encodeURIComponent(createOk.json.user.id)}/analytics`,
+      { cookie: adminCookie }
+    );
+    assert.equal(indAnalytics.status, 200);
+    assert.equal(indAnalytics.json.recordCount, 416);
+    assert.equal(indAnalytics.json.analytics.totalStreams, 29061);
+
+    // User workbook export returns strictly authorized rows
+    const userWb = await apiReq("/api/royalty/export/workbook-data", {
+      cookie: partnerLogin.cookie,
+    });
+    assert.equal(userWb.status, 200);
+    assert.equal(userWb.json.rows.length, 416);
+
+    // Deactivating user immediately blocks existing cookie & subsequent login
+    const deactRes = await apiReq(
+      `/api/admin/users/${encodeURIComponent(createOk.json.user.id)}`,
+      {
+        method: "PATCH",
+        cookie: adminCookie,
+        body: { status: "DEACTIVATED" },
+      }
+    );
+    assert.equal(deactRes.status, 200);
+    assert.equal(
+      (await apiReq("/api/royalty/summary", { cookie: partnerLogin.cookie })).status,
+      401
+    );
+    assert.equal(
+      (
+        await apiReq("/api/auth/login", {
+          method: "POST",
+          body: { identifier: "newpartner@tkd.dev", password: "Partner#2026" },
+        })
+      ).status,
+      403
+    );
+
+    // Access request intake + admin review workflow
+    const accessReq = await apiReq("/api/auth/request-access", {
+      method: "POST",
+      body: {
+        name: "External Test",
+        email: "external@tkd.dev",
+        requestedUserIdNote: "Crowd On Street",
+      },
+    });
+    assert.equal(accessReq.status, 201);
+    const resolveReq = await apiReq(
+      `/api/admin/access-requests/${encodeURIComponent(accessReq.json.request.id)}/resolve`,
+      {
+        method: "POST",
+        cookie: adminCookie,
+        body: { decision: "APPROVE", mappedUserIds: ["Crowd On Street"] },
+      }
+    );
+    assert.equal(resolveReq.status, 200);
+    assert.equal(resolveReq.json.createdUser.email, "external@tkd.dev");
+
+    // 7. Preview + Reject mixing production & demo on append; allow clean replace & restore-demo
+    const prodCsv = [
+      METADATA_HEADERS.join(","),
+      "IN,Prod Label,Prod Co,PROD-UID-1,A,8910000000001,INPROD0001,Prod Song,Prod Artist,,,,500,125.50,,,,,,,",
+    ].join("\n");
+
+    const previewRes = await apiReq("/api/admin/dataset/preview", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "prod.csv",
+        csvText: prodCsv,
+        importMode: "replace",
+        dataClassification: "production",
+      },
+    });
+    assert.equal(previewRes.status, 200);
+    assert.equal(previewRes.json.validCount, 1);
+
+    const mixErr = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "prod.csv",
+        csvText: prodCsv,
+        importMode: "append",
+        dataClassification: "production",
+      },
+    });
+    assert.equal(mixErr.status, 400);
+
+    const prodReplace = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "prod.csv",
+        csvText: prodCsv,
+        importMode: "replace",
+        dataClassification: "production",
+      },
+    });
+    assert.equal(prodReplace.status, 200);
+    assert.equal(prodReplace.json.totalRecords, 1);
+    assert.equal(prodReplace.json.datasetMeta.isDemo, false);
+    assert.equal(prodReplace.json.datasetMeta.dataClassification, "production");
+
+    // Dev quick sign-in automatically disables under production dataset classification
+    const devQuickBlocked = await apiReq("/api/auth/dev-session", {
+      method: "POST",
+      body: { email: "admin@tkd.dev" },
+    });
+    assert.equal(devQuickBlocked.status, 403);
+
+    // Restore all 8,460 demo rows cleanly without code edits or rebuild
+    const restored = await apiReq("/api/admin/dataset/restore-demo", {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.json.totalRecords, 8460);
+    assert.equal(restored.json.datasetMeta.isDemo, true);
+
+    const sampleFilterCheck = filterTransactions(
+      (await parseAndValidateFile(makeFileMock("Metadata-Format.csv", fs.readFileSync(REF_CSV_PATH, "utf8")), [], "replace")).validRecords,
+      { userId: "Chaman Lehri Productions" }
+    );
+    assert.equal(sampleFilterCheck.length, 416);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
