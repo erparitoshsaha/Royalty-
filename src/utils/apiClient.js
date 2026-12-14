@@ -97,12 +97,29 @@ export async function fetchRoyaltyTransactions(filters, tableState) {
 }
 
 export async function fetchExportWorkbookData(filters) {
-  const qs = buildFilterParams(filters);
-  const res = await apiFetch(`/api/royalty/export/workbook-data${qs ? `?${qs}` : ""}`);
+  const chunkLimit = 2000;
+  let offset = 0;
+  let totalRows = null;
+  let allRows = [];
+  let analytics = null;
+  let datasetMeta = null;
+
+  while (totalRows === null || offset < totalRows) {
+    const qs = buildFilterParams(filters, { offset, limit: chunkLimit });
+    const res = await apiFetch(`/api/royalty/export/workbook-data?${qs}`);
+    if (res.analytics) analytics = hydrateAnalytics(res.analytics);
+    if (res.datasetMeta) datasetMeta = res.datasetMeta;
+    const chunkRows = Array.isArray(res.rows) ? res.rows.map(hydrateRecord) : [];
+    allRows = allRows.concat(chunkRows);
+    totalRows = typeof res.totalRows === "number" ? res.totalRows : chunkRows.length;
+    if (chunkRows.length === 0) break;
+    offset += chunkRows.length;
+  }
+
   return {
-    ...res,
-    rows: Array.isArray(res.rows) ? res.rows.map(hydrateRecord) : [],
-    analytics: hydrateAnalytics(res.analytics),
+    rows: allRows,
+    analytics,
+    datasetMeta,
   };
 }
 

@@ -119,6 +119,7 @@ function App() {
   const [txSortDir, setTxSortDir] = useState("desc");
 
   const [dataError, setDataError] = useState("");
+  const [storageMode, setStorageMode] = useState("local-file");
   const [exportBusy, setExportBusy] = useState(false);
 
   const [page, setPage] = useState("Overview");
@@ -181,8 +182,10 @@ function App() {
     try {
       const s = await fetchSession();
       setSessionInfo(s);
+      setDataError("");
       setCurrentUser(s.authenticated ? s.user : null);
       if (s.datasetMeta) setDatasetInfo(s.datasetMeta);
+      if (s.storageMode) setStorageMode(s.storageMode);
     } catch (err) {
       setDataError(err.message || "Unable to connect to backend API.");
     } finally {
@@ -384,7 +387,12 @@ function App() {
 
   if (!currentUser) {
     return (
-      <LoginPortal sessionInfo={sessionInfo} onAuthenticated={handleAuthenticated} />
+      <LoginPortal
+        sessionInfo={sessionInfo}
+        connectionError={dataError}
+        onRetrySession={refreshSession}
+        onAuthenticated={handleAuthenticated}
+      />
     );
   }
 
@@ -1249,7 +1257,12 @@ function App() {
             {datasetInfo?.isDemo
               ? "Active Demo Working Dataset (Metadata-Format.csv — Non-Production)"
               : "Production Dataset Mode"}{" "}
-            <span>·</span> Server-enforced RBAC
+            <span>·</span>{" "}
+            {storageMode === "postgres"
+              ? "PostgreSQL Persistent Storage"
+              : storageMode === "vercel-ephemeral"
+              ? "Vercel Ephemeral (/tmp)"
+              : "Server-enforced RBAC"}
           </footer>
         </div>
       </main>

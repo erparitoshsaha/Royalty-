@@ -1,26 +1,60 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseAndValidateFile } from "../src/utils/importer.js";
 import { hydrateRecord, serializeRecord } from "../src/utils/analytics.js";
 import { hashPassword } from "./auth.js";
+import {
+  createPostgresPersistence,
+  getPostgresConnectionString,
+} from "./dbPostgres.js";
 
 const DEFAULT_DEMO_PASSWORDS = {
   admin: "AdminDemo#2026",
   user: "UserDemo#2026",
 };
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 function resolveCsvPath(customPath) {
   const candidates = [
     customPath,
-    path.resolve(process.cwd(), "public", "Metadata-Format.csv"),
+    path.resolve(__dirname, "..", "fixtures", "Metadata-Format.csv"),
+    path.resolve(__dirname, "..", "public", "Metadata-Format.csv"),
+    path.resolve(__dirname, "..", "dist", "Metadata-Format.csv"),
     path.resolve(process.cwd(), "fixtures", "Metadata-Format.csv"),
+    path.resolve(process.cwd(), "public", "Metadata-Format.csv"),
+    path.resolve(process.cwd(), "dist", "Metadata-Format.csv"),
   ].filter(Boolean);
 
   for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // ignore path access issues on restricted runtimes
+    }
   }
   return null;
+}
+
+function getDefaultSessionSecret(isVercelEphemeral) {
+  if (process.env.SESSION_SECRET) {
+    return String(process.env.SESSION_SECRET).trim();
+  }
+  if (isVercelEphemeral) {
+    // Deterministic fallback for stateless demo cookies across Vercel Lambda containers
+    const seed =
+      process.env.VERCEL_PROJECT_ID ||
+      process.env.VERCEL_GIT_REPO_SLUG ||
+      "tkd-royalty-vercel-demo";
+    return crypto
+      .createHash("sha256")
+      .update(`tkd-demo-session-key:${seed}`)
+      .digest("hex");
+  }
+  return crypto.randomBytes(32).toString("hex");
 }
 
 function createSeedUsers() {
@@ -90,18 +124,49 @@ function createSeedUsers() {
 }
 
 export async function createRoyaltyStore({
-  storeFilePath = path.resolve(process.cwd(), "server", "data", "tkd-royalty-store.json"),
+  storeFilePath,
   csvFixturePath,
+  requestOrigin,
 } = {}) {
-  const resolvedCsvPath = resolveCsvPath(csvFixturePath);
-  const storeDir = path.dirname(storeFilePath);
-  fs.mkdirSync(storeDir, { recursive: true });
+  const isVercel = Boolean(process.env.VERCEL);
+  const pgUrl = storeFilePath ? "" : getPostgresConnectionString();
+  const pgDriver = pgUrl ? await createPostgresPersistence(pgUrl) : null;
+
+  const effectiveFilePath =
+    storeFilePath ||
+    (isVercel
+      ? path.join(os.tmpdir(), "tkd-royalty-store.json")
+      : path.resolve(process.cwd(), "server", "data", "tkd-royalty-store.json"));
+
+  const storageMode = pgDriver
+    ? "postgres"
+    : isVercel
+    ? "vercel-ephemeral"
+    : "local-file";
+
+  if (!pgDriver) {
+    try {
+      fs.mkdirSync(path.dirname(effectiveFilePath), { recursive: true });
+    } catch {
+      // fallback safely if parent fs is restricted
+    }
+  }
 
   async function parseDemoCsvRecords() {
-    if (!resolvedCsvPath) {
-      throw new Error("Demo CSV Metadata-Format.csv not found in public/ or fixtures/.");
+    let rawCsv = "";
+    const resolvedCsvPath = resolveCsvPath(csvFixturePath);
+    if (resolvedCsvPath) {
+      rawCsv = fs.readFileSync(resolvedCsvPath, "utf8");
+    } else if (requestOrigin) {
+      const resp = await fetch(`${requestOrigin}/Metadata-Format.csv`);
+      if (!resp.ok) {
+        throw new Error(`Unable to fetch Metadata-Format.csv from ${requestOrigin} (${resp.status})`);
+      }
+      rawCsv = await resp.text();
+    } else {
+      throw new Error("Demo CSV Metadata-Format.csv not found in fixtures/, public/, or dist/.");
     }
-    const rawCsv = fs.readFileSync(resolvedCsvPath, "utf8");
+
     const parsed = await parseAndValidateFile(
       {
         name: "Metadata-Format.csv",
@@ -130,10 +195,26 @@ export async function createRoyaltyStore({
   }
 
   let state;
-  if (fs.existsSync(storeFilePath)) {
-    const raw = JSON.parse(fs.readFileSync(storeFilePath, "utf8"));
+  let needsAuthPersist = false;
+  if (pgDriver) {
+    const dbState = await pgDriver.loadAll();
+    const hadUsers = Array.isArray(dbState.users) && dbState.users.length > 0;
+    const hadSecret = Boolean(dbState.sessionSecret);
+    needsAuthPersist = !hadUsers || !hadSecret;
     state = {
-      sessionSecret: raw.sessionSecret || crypto.randomBytes(32).toString("hex"),
+      sessionSecret: dbState.sessionSecret || getDefaultSessionSecret(false),
+      datasetMeta: dbState.datasetMeta || null,
+      records: dbState.records || [],
+      importHistory: dbState.importHistory || [],
+      users: hadUsers ? dbState.users : createSeedUsers(),
+      accessRequests: dbState.accessRequests || [],
+      auditLogs: dbState.auditLogs || [],
+      revokedSids: dbState.revokedSids || [],
+    };
+  } else if (fs.existsSync(effectiveFilePath)) {
+    const raw = JSON.parse(fs.readFileSync(effectiveFilePath, "utf8"));
+    state = {
+      sessionSecret: raw.sessionSecret || getDefaultSessionSecret(isVercel),
       datasetMeta: raw.datasetMeta || null,
       records: Array.isArray(raw.records) ? raw.records.map(hydrateRecord) : [],
       importHistory: Array.isArray(raw.importHistory) ? raw.importHistory : [],
@@ -144,7 +225,7 @@ export async function createRoyaltyStore({
     };
   } else {
     state = {
-      sessionSecret: crypto.randomBytes(32).toString("hex"),
+      sessionSecret: getDefaultSessionSecret(isVercel),
       datasetMeta: null,
       records: [],
       importHistory: [],
@@ -155,8 +236,10 @@ export async function createRoyaltyStore({
     };
   }
 
+  let datasetNeedsSeedPersist = false;
+
   // Restore all 8,460 demo records automatically if no active dataset is loaded
-  if (state.records.length === 0 && resolvedCsvPath) {
+  if (state.records.length === 0) {
     const demo = await parseDemoCsvRecords();
     state.records = demo.records;
     state.datasetMeta = demo.datasetMeta;
@@ -171,25 +254,40 @@ export async function createRoyaltyStore({
       result: "Restored Demo Working Dataset",
       actor: "system",
     });
+    datasetNeedsSeedPersist = true;
   }
 
-  function persist() {
-    const serializable = {
-      sessionSecret: state.sessionSecret,
-      datasetMeta: state.datasetMeta,
-      records: state.records.map(serializeRecord),
-      importHistory: state.importHistory.slice(0, 50),
-      users: state.users,
-      accessRequests: state.accessRequests.slice(0, 100),
-      auditLogs: state.auditLogs.slice(0, 200),
-      revokedSids: state.revokedSids.slice(-200),
-    };
-    const tmpPath = `${storeFilePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(serializable), "utf8");
-    fs.renameSync(tmpPath, storeFilePath);
+  async function persist({ includeDataset = true } = {}) {
+    if (pgDriver) {
+      await pgDriver.saveAuthAndMeta(state);
+      if (includeDataset) {
+        await pgDriver.saveDataset(state);
+      }
+      return;
+    }
+
+    try {
+      const serializable = {
+        sessionSecret: state.sessionSecret,
+        datasetMeta: state.datasetMeta,
+        records: state.records.map(serializeRecord),
+        importHistory: state.importHistory.slice(0, 50),
+        users: state.users,
+        accessRequests: state.accessRequests.slice(0, 100),
+        auditLogs: state.auditLogs.slice(0, 200),
+        revokedSids: state.revokedSids.slice(-200),
+      };
+      const tmpPath = `${effectiveFilePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(serializable), "utf8");
+      fs.renameSync(tmpPath, effectiveFilePath);
+    } catch {
+      // Preserve in-memory serverless execution if filesystem is read-only
+    }
   }
 
-  persist();
+  if (datasetNeedsSeedPersist || needsAuthPersist || !pgDriver) {
+    await persist({ includeDataset: !pgDriver || datasetNeedsSeedPersist });
+  }
 
   function addAuditLog(actor, action, target, details = "") {
     state.auditLogs.unshift({
@@ -246,9 +344,10 @@ export async function createRoyaltyStore({
       }
       entry.recordCount += 1;
       entry.streams += Number(r.stream) || 0;
-      entry.royaltyScaled += typeof r.royaltyScaled === "bigint"
-        ? r.royaltyScaled
-        : BigInt(r.royaltyScaled || 0);
+      entry.royaltyScaled +=
+        typeof r.royaltyScaled === "bigint"
+          ? r.royaltyScaled
+          : BigInt(r.royaltyScaled || 0);
       if (r.user) entry.usersColumnValues.add(r.user);
     }
 
@@ -271,6 +370,7 @@ export async function createRoyaltyStore({
   }
 
   return {
+    storageMode,
     getState: () => state,
     persist,
     parseDemoCsvRecords,

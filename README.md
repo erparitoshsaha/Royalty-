@@ -72,6 +72,11 @@ The importer and exporter preserve these exact 21 columns in order:
 - **Production Replacement Without Rebuilding**:
   - Admin can upload any 21-column CSV/Excel under `"Production Dataset (Replace Demo)"` in `Reports & Exports` without rebuilding the app. Appending across `demo` and `production` classifications is blocked to keep data isolated.
 
+## Deploying on Vercel (With or Without Database)
+- **`api/index.js` + `vercel.json`**: Routes all `/api/*` endpoints to the Node RBAC & 21-column analytics backend (`server/royaltyApp.js`) with `fixtures/Metadata-Format.csv` bundled directly into the Serverless Function.
+- **Immediate Zero-DB Demo Mode (`vercel-ephemeral`)**: Even without configuring any database env vars, Vercel serves the sign-in portal, all 4 seeded Admin/User accounts, and all `8,460` demo records using `/tmp` storage and a deterministic demo session secret. (New users or uploaded CSVs reset on cold starts unless a database is connected.)
+- **Permanent Database Mode (`postgres`)**: Add `POSTGRES_URL` or `DATABASE_URL` (e.g. Neon, Supabase, Vercel Postgres) plus `SESSION_SECRET` in Vercel Project Settings -> Environment Variables. On first boot, the backend automatically initializes PostgreSQL tables (`tkd_kv`, `tkd_users`, `tkd_records`, `tkd_import_history`, `tkd_access_requests`, `tkd_audit_logs`) and persists all changes permanently.
+
 ## Current Production Integration Boundaries
 - Demo `User ID` values and dev test accounts do **not** represent real TKD customer accounts.
 - External KHRONIQ Admin SMS OTP & live VPS customer database authentication remain separate production integrations when connecting the VPS backend.

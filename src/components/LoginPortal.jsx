@@ -16,7 +16,12 @@ import {
 } from "../utils/apiClient";
 import { formatCount } from "../utils/decimal";
 
-export default function LoginPortal({ sessionInfo, onAuthenticated }) {
+export default function LoginPortal({
+  sessionInfo,
+  connectionError,
+  onRetrySession,
+  onAuthenticated,
+}) {
   const [tab, setTab] = useState("login");
   const [identifier, setIdentifier] = useState("admin@tkd.dev");
   const [password, setPassword] = useState("");
@@ -143,6 +148,21 @@ export default function LoginPortal({ sessionInfo, onAuthenticated }) {
           </button>
         </div>
 
+        {connectionError && (
+          <div className="alert-banner error" style={{ marginTop: 12, marginBottom: 12 }}>
+            <AlertTriangle size={16} />
+            <div style={{ flex: 1 }}>
+              <b>Backend API Connection Issue</b>
+              <span>{connectionError}</span>
+            </div>
+            {onRetrySession && (
+              <button type="button" className="secondary-btn compact" onClick={onRetrySession}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
         {errorMsg && (
           <div className="alert-banner error" style={{ marginBottom: 14 }}>
             <AlertTriangle size={16} />
@@ -150,6 +170,17 @@ export default function LoginPortal({ sessionInfo, onAuthenticated }) {
               <b>Sign-In Notice</b>
               <span>{errorMsg}</span>
             </div>
+          </div>
+        )}
+
+        {sessionInfo?.storageMode === "vercel-ephemeral" && (
+          <div className="notice" style={{ marginBottom: 14 }}>
+            <Database size={16} />
+            <span>
+              <b>Vercel Ephemeral Mode (`/tmp`):</b> All 8,460 demo rows & seeded accounts work
+              across requests. Set <code>POSTGRES_URL</code> or <code>DATABASE_URL</code> in
+              Vercel Environment Variables for permanent storage of new users/uploads.
+            </span>
           </div>
         )}
 

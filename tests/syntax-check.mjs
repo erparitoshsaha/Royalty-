@@ -5,6 +5,7 @@ import { transform } from "esbuild";
 const ROOT = process.cwd();
 const SRC_DIR = path.join(ROOT, "src");
 const SERVER_DIR = path.join(ROOT, "server");
+const API_DIR = path.join(ROOT, "api");
 const TESTS_DIR = path.join(ROOT, "tests");
 
 function collectFiles(dir, exts) {
@@ -36,6 +37,7 @@ if (!fs.existsSync(path.join(ROOT, "public", "Metadata-Format.csv"))) {
 const files = [
   ...collectFiles(SRC_DIR, [".js", ".jsx"]),
   ...collectFiles(SERVER_DIR, [".js"]),
+  ...collectFiles(API_DIR, [".js"]),
   ...collectFiles(TESTS_DIR, [".mjs", ".js"]),
 ];
 

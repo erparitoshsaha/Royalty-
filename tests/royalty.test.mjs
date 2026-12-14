@@ -32,6 +32,8 @@ import {
   saveDatasetState,
 } from "../src/utils/storage.js";
 import { createStandaloneServer } from "../server/index.js";
+import { createRoyaltyApiMiddleware } from "../server/royaltyApp.js";
+import { serializeAnalytics } from "../src/utils/analytics.js";
 
 const ROOT = process.cwd();
 const REF_CSV_PATH = path.join(ROOT, "public", "Metadata-Format.csv");
@@ -688,8 +690,105 @@ test("enforces multi-user Admin/User RBAC, User ID scoping, mapping conflicts, a
       { userId: "Chaman Lehri Productions" }
     );
     assert.equal(sampleFilterCheck.length, 416);
+
+    // 8. Chunked workbook-data fetches all 8,460 rows without payload overflow (clamped safely <= 2500/chunk)
+    let offset = 0;
+    let totalFetched = 0;
+    let seenFirstAnalytics = false;
+    while (true) {
+      const chunk = await apiReq(`/api/royalty/export/workbook-data?offset=${offset}&limit=2500`, {
+        cookie: adminCookie,
+      });
+      assert.equal(chunk.status, 200);
+      assert.equal(chunk.json.totalRows, 8460);
+      if (offset === 0) {
+        assert.ok(chunk.json.analytics);
+        seenFirstAnalytics = true;
+      } else {
+        assert.equal(chunk.json.analytics, undefined);
+      }
+      totalFetched += chunk.json.rows.length;
+      offset += chunk.json.rows.length;
+      if (chunk.json.rows.length === 0 || offset >= chunk.json.totalRows) break;
+    }
+    assert.equal(seenFirstAnalytics, true);
+    assert.equal(totalFetched, 8460);
   } finally {
     await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("handles Vercel rewrite query (__apiPath) and pre-parsed req.body payloads cleanly", async () => {
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = "1";
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-vercel-"));
+  const handler = createRoyaltyApiMiddleware({
+    storeFilePath: path.join(tmpDir, "vercel-store.json"),
+    csvFixturePath: REF_CSV_PATH,
+  });
+
+  function invokeMock({ url, method = "GET", headers = {}, body }) {
+    return new Promise((resolve) => {
+      const outHeaders = {};
+      const req = { url, method, headers, body };
+      const res = {
+        statusCode: 200,
+        setHeader(k, v) {
+          outHeaders[k.toLowerCase()] = v;
+        },
+        end(chunk) {
+          const text = chunk ? String(chunk) : "";
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode, headers: outHeaders, json, text });
+        },
+      };
+      handler(req, res);
+    });
+  }
+
+  try {
+    // Rewritten session URL works as Vercel passes ?__apiPath=auth/session
+    const sess = await invokeMock({
+      url: "/api/index.js?__apiPath=auth/session",
+      method: "GET",
+      headers: { host: "royalty-demo.vercel.app", "x-forwarded-proto": "https" },
+    });
+    assert.equal(sess.status, 200);
+    assert.equal(sess.json.storageMode, "vercel-ephemeral");
+    assert.equal(sess.json.devAccounts.length, 4);
+    assert.equal(sess.json.datasetMeta.summary.validCount, 8460);
+
+    // Pre-parsed req.body object works on Vercel @vercel/node POST login
+    const login = await invokeMock({
+      url: "/api/index.js?__apiPath=auth/login",
+      method: "POST",
+      headers: { host: "royalty-demo.vercel.app", "x-forwarded-proto": "https" },
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    assert.equal(login.status, 200);
+    assert.equal(login.json.user.role, "ADMIN");
+    const cookie = String(login.headers["set-cookie"] || "").split(";")[0];
+    assert.match(String(login.headers["set-cookie"] || ""), /Secure/);
+
+    // Rewritten royalty summary with query params preserves country=IN & returns scoped totals
+    const sum = await invokeMock({
+      url: "/api/index.js?__apiPath=royalty/summary&country=IN&productType=A",
+      method: "GET",
+      headers: { cookie, host: "royalty-demo.vercel.app" },
+    });
+    assert.equal(sum.status, 200);
+    assert.equal(sum.json.matchedCount, 260);
+    assert.equal(sum.json.analytics.totalStreams, 75190);
+    assert.equal(typeof serializeAnalytics(computeAnalytics([])).totalRoyaltyScaled, "string");
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

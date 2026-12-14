@@ -39,6 +39,21 @@ function sendJson(res, statusCode, payload) {
 }
 
 function readJsonBody(req) {
+  // Vercel @vercel/node pre-parses JSON payloads into req.body before handler runs
+  if (req.body !== undefined && req.body !== null) {
+    if (Buffer.isBuffer(req.body)) {
+      const text = req.body.toString("utf8").trim();
+      return Promise.resolve(text ? JSON.parse(text) : {});
+    }
+    if (typeof req.body === "string") {
+      const text = req.body.trim();
+      return Promise.resolve(text ? JSON.parse(text) : {});
+    }
+    if (typeof req.body === "object") {
+      return Promise.resolve(req.body);
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -117,30 +132,48 @@ function findMappingConflicts(users, mappedUserIds, excludeUserId = null) {
   return conflicts;
 }
 
+function resolveApiUrl(req) {
+  const rawUrl = req.url || "/";
+  const parsedUrl = new URL(rawUrl, "http://localhost");
+  const rewrittenPath = parsedUrl.searchParams.get("__apiPath");
+  if (rewrittenPath !== null) {
+    parsedUrl.searchParams.delete("__apiPath");
+    parsedUrl.pathname = `/api/${rewrittenPath.replace(/^\/+/, "")}`;
+  }
+  return parsedUrl;
+}
+
 /**
- * Creates a reusable Node HTTP / Connect middleware handler enforcing authentication,
- * RBAC, per-User-ID data scoping, and strict Demo vs Production separation.
+ * Creates a reusable Node HTTP / Connect / Vercel Serverless handler enforcing
+ * authentication, RBAC, per-User-ID data scoping, and Demo vs Production separation.
  */
 export function createRoyaltyApiMiddleware(options = {}) {
   let storePromise = null;
-  function getStore() {
+  function getStore(req) {
     if (!storePromise) {
-      storePromise = createRoyaltyStore(options);
+      const proto = String(req?.headers?.["x-forwarded-proto"] || "http")
+        .split(",")[0]
+        .trim();
+      const host = String(req?.headers?.host || "").trim();
+      const requestOrigin = host ? `${proto}://${host}` : undefined;
+      storePromise = createRoyaltyStore({ ...options, requestOrigin }).catch((err) => {
+        storePromise = null;
+        throw err;
+      });
     }
     return storePromise;
   }
 
   return async function handleApiRequest(req, res, next) {
-    const rawUrl = req.url || "/";
-    if (!rawUrl.startsWith("/api/") && rawUrl !== "/api") {
+    const parsedUrl = resolveApiUrl(req);
+    const pathname = parsedUrl.pathname;
+    if (!pathname.startsWith("/api/") && pathname !== "/api") {
       if (typeof next === "function") return next();
       return false;
     }
 
-    const store = await getStore();
+    const store = await getStore(req);
     const state = store.getState();
-    const parsedUrl = new URL(rawUrl, "http://localhost");
-    const pathname = parsedUrl.pathname;
     const method = (req.method || "GET").toUpperCase();
 
     function extractToken() {
@@ -220,6 +253,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           ok: true,
           datasetMeta: state.datasetMeta,
           totalRecords: state.records.length,
+          storageMode: store.storageMode,
           authMode: "dev-multi-user-session",
         });
       }
@@ -244,6 +278,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           authenticated: Boolean(auth),
           user: auth ? sanitizeUser(auth.user) : null,
           datasetMeta: state.datasetMeta,
+          storageMode: store.storageMode,
           devSessionEnabled: allowDevQuick,
           devAccounts,
           externalAuthNotice:
@@ -269,20 +304,20 @@ export function createRoyaltyApiMiddleware(options = {}) {
             identifier || "(empty)",
             "Invalid credentials"
           );
-          store.persist();
+          await store.persist({ includeDataset: false });
           return sendJson(res, 401, { error: "Invalid email/identifier or password." });
         }
         if (user.status !== "ACTIVE") {
           store.addAuditLog(user, "LOGIN_DENIED", user.email, "Account deactivated");
-          store.persist();
+          await store.persist({ includeDataset: false });
           return sendJson(res, 403, {
             error: "Account is deactivated. Contact your TKD administrator.",
           });
         }
         const signed = signSessionToken({ userId: user.id }, state.sessionSecret);
-        setSessionCookie(res, signed.token);
+        setSessionCookie(res, signed.token, req);
         store.addAuditLog(user, "LOGIN_SUCCESS", user.email, `Role=${user.role}`);
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 200, {
           user: sanitizeUser(user),
           token: signed.token,
@@ -308,14 +343,14 @@ export function createRoyaltyApiMiddleware(options = {}) {
           });
         }
         const signed = signSessionToken({ userId: user.id }, state.sessionSecret);
-        setSessionCookie(res, signed.token);
+        setSessionCookie(res, signed.token, req);
         store.addAuditLog(
           user,
           "DEV_TEST_SESSION",
           user.email,
           `Role=${user.role} (non-production demo session)`
         );
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 200, {
           user: sanitizeUser(user),
           token: signed.token,
@@ -327,9 +362,9 @@ export function createRoyaltyApiMiddleware(options = {}) {
         const auth = getSessionAuth();
         if (auth) {
           state.revokedSids.push(auth.sid);
-          store.persist();
+          await store.persist({ includeDataset: false });
         }
-        clearSessionCookie(res);
+        clearSessionCookie(res, req);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -356,7 +391,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
         };
         state.accessRequests.unshift(requestEntry);
         store.addAuditLog(null, "ACCESS_REQUESTED", email, requestedUserIdNote);
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 201, {
           ok: true,
           request: requestEntry,
@@ -385,6 +420,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
             auth.user.role === "ADMIN" ? state.records.length : undefined,
           mappingStatus: scoped.mappingStatus,
           datasetMeta: state.datasetMeta,
+          storageMode: store.storageMode,
           importHistory:
             auth.user.role === "ADMIN" ? state.importHistory : [],
         });
@@ -455,10 +491,26 @@ export function createRoyaltyApiMiddleware(options = {}) {
         const scoped = checkAndGetScopedRows(auth.user, filters);
         if (!scoped) return;
 
-        const analytics = computeAnalytics(scoped.filteredRows);
+        const hasPaging =
+          parsedUrl.searchParams.has("limit") || parsedUrl.searchParams.has("offset");
+        const offset = Math.max(0, Number(parsedUrl.searchParams.get("offset") || 0));
+        const limit = hasPaging
+          ? Math.min(2500, Math.max(1, Number(parsedUrl.searchParams.get("limit") || 2000)))
+          : scoped.filteredRows.length;
+
+        const slice = hasPaging
+          ? scoped.filteredRows.slice(offset, offset + limit)
+          : scoped.filteredRows;
+        const includeAnalytics = !hasPaging || offset === 0;
+
         return sendJson(res, 200, {
-          rows: scoped.filteredRows.map(serializeRecord),
-          analytics: serializeAnalytics(analytics),
+          rows: slice.map(serializeRecord),
+          totalRows: scoped.filteredRows.length,
+          offset,
+          limit,
+          analytics: includeAnalytics
+            ? serializeAnalytics(computeAnalytics(scoped.filteredRows))
+            : undefined,
           datasetMeta: state.datasetMeta,
         });
       }
@@ -546,7 +598,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           email,
           `Role=${role}, Mapped=[${mappedUserIds.join(", ")}]`
         );
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 201, { user: sanitizeUser(newUser) });
       }
 
@@ -621,7 +673,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           target.email,
           `Role=${target.role}, Status=${target.status}, Mapped=[${target.mappedUserIds.join(", ")}]`
         );
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 200, { user: sanitizeUser(target) });
       }
 
@@ -710,7 +762,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           reqItem.email,
           `Req=${reqItem.id}`
         );
-        store.persist();
+        await store.persist({ includeDataset: false });
         return sendJson(res, 200, {
           request: reqItem,
           createdUser: sanitizeUser(createdUser),
@@ -843,7 +895,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           parsed.fileName,
           `Classification=${targetClass}, Mode=${importMode}, Added=${parsed.validCount}, Total=${nextRecords.length}`
         );
-        store.persist();
+        await store.persist({ includeDataset: true });
 
         return sendJson(res, 200, {
           ok: true,
@@ -877,7 +929,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           "Metadata-Format.csv",
           `Restored ${demo.records.length} demo records`
         );
-        store.persist();
+        await store.persist({ includeDataset: true });
         return sendJson(res, 200, {
           ok: true,
           datasetMeta: state.datasetMeta,

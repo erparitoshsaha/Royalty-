@@ -87,17 +87,25 @@ export function parseCookies(cookieHeader) {
   return out;
 }
 
-export function setSessionCookie(res, token) {
+function isHttpsRequest(req) {
+  if (!req?.headers) return Boolean(process.env.VERCEL);
+  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  return proto.includes("https") || Boolean(req.socket?.encrypted);
+}
+
+export function setSessionCookie(res, token, req) {
+  const secureFlag = isHttpsRequest(req) ? "; Secure" : "";
   const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(
     token
-  )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`;
+  )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secureFlag}`;
   res.setHeader("Set-Cookie", cookie);
 }
 
-export function clearSessionCookie(res) {
+export function clearSessionCookie(res, req) {
+  const secureFlag = isHttpsRequest(req) ? "; Secure" : "";
   res.setHeader(
     "Set-Cookie",
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`
   );
 }
 
