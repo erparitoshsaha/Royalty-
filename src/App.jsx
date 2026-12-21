@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
+  BarChart3,
   Bell,
   CalendarDays,
   CircleHelp,
@@ -15,6 +16,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Music2,
+  Radio,
   Search,
   Settings,
   ShieldCheck,
@@ -59,6 +62,7 @@ import BreakdownTable from "./components/BreakdownTable";
 import ImportWorkflow from "./components/ImportWorkflow";
 import LoginPortal from "./components/LoginPortal";
 import TransactionTable from "./components/TransactionTable";
+import UserPortal from "./components/user/UserPortal";
 
 const EMPTY_ANALYTICS = computeAnalytics([]);
 const EMPTY_FILTER_OPTIONS = {
@@ -69,7 +73,11 @@ const EMPTY_FILTER_OPTIONS = {
   songs: [],
   artists: [],
   isrcs: [],
+  albums: [],
+  platforms: [],
   months: [],
+  years: [],
+  periodMonths: [],
 };
 
 const ADMIN_NAV = [
@@ -84,10 +92,13 @@ const ADMIN_NAV = [
 
 const USER_NAV = [
   { label: "Overview", icon: LayoutDashboard },
-  { label: "Royalty Analytics", icon: Activity },
-  { label: "Country Breakdown", icon: Globe2 },
-  { label: "Transactions", icon: Wallet },
-  { label: "Reports & Exports", icon: FileSpreadsheet },
+  { label: "My Royalties", icon: Wallet },
+  { label: "Monthly Reports", icon: CalendarDays },
+  { label: "Yearly Reports", icon: BarChart3 },
+  { label: "Songs & Albums", icon: Music2 },
+  { label: "Countries", icon: Globe2 },
+  { label: "Platforms", icon: Radio },
+  { label: "Downloads / Reports", icon: Download },
 ];
 
 function App() {
@@ -198,7 +209,7 @@ function App() {
   }, [refreshSession]);
 
   const loadSummaryAndTransactions = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.role !== "ADMIN") return;
     setDataError("");
     try {
       const [sumRes, txRes] = await Promise.all([
@@ -250,6 +261,18 @@ function App() {
     setMobileOpen(false);
   };
 
+  const handleUserUnauthorized = useCallback(() => {
+    setCurrentUser(null);
+  }, []);
+
+  const handleUserAccountMetaChange = useCallback(
+    ({ authorizedCount: cnt, mappingStatus: ms }) => {
+      setAuthorizedCount(cnt);
+      setMappingStatus(ms);
+    },
+    []
+  );
+
   const handleAuthenticated = async (user) => {
     resetFilters();
     setPage("Overview");
@@ -261,6 +284,7 @@ function App() {
     try {
       await logoutSession();
     } finally {
+      setPage("Overview");
       setCurrentUser(null);
       setAnalytics(EMPTY_ANALYTICS);
       setTxRows([]);
@@ -454,10 +478,10 @@ function App() {
             <button
               type="button"
               onClick={() =>
-                handleNavigate(isAdmin ? "User Management" : "Reports & Exports")
+                handleNavigate(isAdmin ? "User Management" : "Downloads / Reports")
               }
             >
-              {isAdmin ? "Manage users & mappings" : "Export my reports"}
+              {isAdmin ? "Manage users & mappings" : "Go to Downloads"}
             </button>
           </div>
           {isAdmin && (
@@ -517,9 +541,9 @@ function App() {
               <button
                 type="button"
                 className="secondary-btn compact"
-                onClick={() => handleNavigate("Reports & Exports")}
+                onClick={() => handleNavigate("Downloads / Reports")}
               >
-                <Download size={14} /> My Exports
+                <Download size={14} /> Downloads
               </button>
             )}
             <button type="button" className="icon-btn" aria-label="Notifications">
@@ -551,6 +575,16 @@ function App() {
           </div>
         </header>
 
+        {!isAdmin ? (
+          <UserPortal
+            page={page}
+            currentUser={currentUser}
+            datasetInfo={datasetInfo}
+            onNavigate={handleNavigate}
+            onUnauthorized={handleUserUnauthorized}
+            onAccountMetaChange={handleUserAccountMetaChange}
+          />
+        ) : (
         <div className="content">
           <div className="page-heading">
             <div>
@@ -1265,6 +1299,7 @@ function App() {
               : "Server-enforced RBAC"}
           </footer>
         </div>
+        )}
       </main>
     </div>
   );

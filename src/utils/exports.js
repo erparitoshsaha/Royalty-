@@ -40,7 +40,13 @@ function getExportSourceLabel(datasetInfo) {
  * Exports an Excel workbook with the exact required sheets from currently filtered data:
  * Summary, Country Breakdown, Label Breakdown, Product Type Breakdown, Track Breakdown, Transactions.
  */
-export function exportWorkbookXlsx({ rows, analytics, datasetInfo, filterSummary }) {
+export function exportWorkbookXlsx({
+  rows,
+  analytics,
+  datasetInfo,
+  filterSummary,
+  fileName = "TKD_Royalty_Report.xlsx",
+}) {
   const wb = XLSX.utils.book_new();
   const sourceBanner = getExportSourceLabel(datasetInfo);
 
@@ -142,6 +148,25 @@ export function exportWorkbookXlsx({ rows, analytics, datasetInfo, filterSummary
     "Track Breakdown"
   );
 
+  if (Array.isArray(analytics.byDsp) && analytics.byDsp.length > 0) {
+    const dspSheetRows = analytics.byDsp.map((p) => ({
+      Platform: p.platform,
+      "DSP ID(s)": (p.dspIds || []).join(", "),
+      Songs: p.uniqueTracks ?? 0,
+      Countries: p.uniqueCountries ?? 0,
+      Transactions: p.count,
+      Stream: p.streams,
+      Royalty: scaledToNumber(p.royaltyScaled),
+      "Royalty Exact": scaledToExactString(p.royaltyScaled),
+      "Share (%)": p.sharePct,
+    }));
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(dspSheetRows),
+      "Platform Breakdown"
+    );
+  }
+
   // Transactions sheet: exact 21 original columns, keeping upc & ISRC as text
   const txRows = rows.map((r) => {
     const obj = recordToSourceObject(r);
@@ -165,7 +190,7 @@ export function exportWorkbookXlsx({ rows, analytics, datasetInfo, filterSummary
   }
   XLSX.utils.book_append_sheet(wb, txSheet, "Transactions");
 
-  XLSX.writeFile(wb, "TKD_Royalty_Report.xlsx");
+  XLSX.writeFile(wb, fileName);
 }
 
 /**
@@ -181,7 +206,13 @@ export function exportMetadataCsv({ rows, filename = "TKD_Royalty_Transactions.c
  * Generates a readable multi-section PDF report containing summary metrics,
  * selected filters, data quality disclosures, and top breakdowns.
  */
-export function exportRoyaltyPdf({ analytics, datasetInfo, filterSummary }) {
+export function exportRoyaltyPdf({
+  analytics,
+  datasetInfo,
+  filterSummary,
+  fileName = "TKD_Royalty_Report.pdf",
+  reportTitle = "TKD Royalty Analytics Report",
+}) {
   const JsPDF = jsPDF?.jsPDF || jsPDF;
   const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageHeight = pdf.internal.pageSize.getHeight();
@@ -252,7 +283,7 @@ export function exportRoyaltyPdf({ analytics, datasetInfo, filterSummary }) {
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(16);
   pdf.setTextColor(34, 43, 64);
-  pdf.text("TKD Royalty Analytics Report", margin, y);
+  pdf.text(reportTitle, margin, y);
   y += 6;
 
   pdf.setFont("helvetica", "normal");
@@ -366,7 +397,7 @@ export function exportRoyaltyPdf({ analytics, datasetInfo, filterSummary }) {
     ])
   );
 
-  pdf.save("TKD_Royalty_Report.pdf");
+  pdf.save(fileName);
 }
 
 export function downloadCsvTemplate() {

@@ -7,6 +7,7 @@ import {
   percentOfScaled,
   scaledToNumber,
 } from "./decimal.js";
+import { parseReportingPeriod } from "./period.js";
 
 function updateGroup(map, key, createInitial, record) {
   let entry = map.get(key);
@@ -65,6 +66,7 @@ export function computeAnalytics(rows) {
   const composerMap = new Map();
   const albumMap = new Map();
   const monthMap = new Map();
+  const yearMap = new Map();
   const dspMap = new Map();
   const languageMap = new Map();
   const genreMap = new Map();
@@ -168,6 +170,7 @@ export function computeAnalytics(rows) {
         streams: 0,
         royaltyScaled: 0n,
         countries: new Set(),
+        productTypes: new Map(),
       }),
       r
     );
@@ -214,38 +217,90 @@ export function computeAnalytics(rows) {
         streams: 0,
         royaltyScaled: 0n,
         tracks: new Set(),
+        productTypes: new Map(),
       }),
       r
     );
 
-    // Optional Royalty Month (only populated when non-empty in source)
-    if (r.royaltyMonth && r.royaltyMonth.trim() !== "") {
+    // Optional Royalty Month & Year (only populated when non-empty in source)
+    const parsedPeriod = parseReportingPeriod(r.royaltyMonth);
+    if (parsedPeriod) {
       updateGroup(
         monthMap,
-        r.royaltyMonth.trim(),
+        parsedPeriod.periodKey,
         () => ({
-          month: r.royaltyMonth.trim(),
+          month: parsedPeriod.raw,
+          periodKey: parsedPeriod.periodKey,
+          year: parsedPeriod.year,
+          monthNum: parsedPeriod.monthNum,
+          monthShort: parsedPeriod.monthShort,
+          label: parsedPeriod.label,
+          shortLabel: parsedPeriod.shortLabel,
+          sortOrder: parsedPeriod.sortOrder,
           count: 0,
           streams: 0,
           royaltyScaled: 0n,
         }),
         r
       );
+
+      if (parsedPeriod.year) {
+        let yEntry = yearMap.get(parsedPeriod.year);
+        if (!yEntry) {
+          yEntry = {
+            year: parsedPeriod.year,
+            months: new Set(),
+            count: 0,
+            streams: 0,
+            royaltyScaled: 0n,
+          };
+          yearMap.set(parsedPeriod.year, yEntry);
+        }
+        yEntry.count += 1;
+        yEntry.streams += r.stream;
+        yEntry.royaltyScaled += rScaled;
+        yEntry.months.add(parsedPeriod.periodKey);
+      }
     }
 
     // Optional DSP (Platform) (only populated when non-empty in source)
     if (r.dspPlatform && r.dspPlatform.trim() !== "") {
-      updateGroup(
+      const platName = r.dspPlatform.trim();
+      const dspEntry = updateGroup(
         dspMap,
-        r.dspPlatform.trim(),
+        platName,
         () => ({
-          platform: r.dspPlatform.trim(),
+          platform: platName,
           count: 0,
           streams: 0,
           royaltyScaled: 0n,
+          tracks: new Set(),
+          countries: new Set(),
+          dspIds: new Set(),
+          songMap: new Map(),
         }),
         r
       );
+      if (r.dspId && r.dspId.trim()) {
+        dspEntry.dspIds.add(r.dspId.trim());
+      }
+      const pTrackKey = `${r.isrc}::${r.song}`;
+      let songEntry = dspEntry.songMap.get(pTrackKey);
+      if (!songEntry) {
+        songEntry = {
+          isrc: r.isrc,
+          song: r.song,
+          artists: r.artists,
+          album: r.album || "",
+          count: 0,
+          streams: 0,
+          royaltyScaled: 0n,
+        };
+        dspEntry.songMap.set(pTrackKey, songEntry);
+      }
+      songEntry.count += 1;
+      songEntry.streams += r.stream || 0;
+      songEntry.royaltyScaled += rScaled;
     }
 
     // Optional Language (only populated when non-empty in source)
@@ -338,6 +393,7 @@ export function computeAnalytics(rows) {
     album: e.album,
     label: e.label,
     uniqueCountries: e.countries.size,
+    productTypes: [...e.productTypes.keys()].sort(),
   }));
 
   const byArtist = finalizeList(artistMap, totalRoyaltyScaled, (e) => ({
@@ -355,21 +411,69 @@ export function computeAnalytics(rows) {
     name: e.name,
     artists: [...e.artistsSet].join(", "),
     uniqueTracks: e.tracks.size,
+    productTypes: [...e.productTypes.keys()].sort(),
   }));
 
   const byRoyaltyMonth = [...monthMap.values()]
     .map((e) => ({
       month: e.month,
+      periodKey: e.periodKey,
+      year: e.year,
+      monthNum: e.monthNum,
+      monthShort: e.monthShort,
+      label: e.label,
+      shortLabel: e.shortLabel,
+      sortOrder: e.sortOrder,
       count: e.count,
       streams: e.streams,
       royaltyScaled: e.royaltyScaled,
       royaltyNum: scaledToNumber(e.royaltyScaled),
+      sharePct: percentOfScaled(e.royaltyScaled, totalRoyaltyScaled),
     }))
-    .sort((a, b) => a.month.localeCompare(b.month));
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.month.localeCompare(b.month));
 
-  const byDsp = finalizeList(dspMap, totalRoyaltyScaled, (e) => ({
-    platform: e.platform,
-  }));
+  const byRoyaltyYear = [...yearMap.values()]
+    .map((e) => ({
+      year: e.year,
+      monthsCount: e.months.size,
+      count: e.count,
+      streams: e.streams,
+      royaltyScaled: e.royaltyScaled,
+      royaltyNum: scaledToNumber(e.royaltyScaled),
+      sharePct: percentOfScaled(e.royaltyScaled, totalRoyaltyScaled),
+    }))
+    .sort((a, b) => a.year.localeCompare(b.year));
+
+  const namedAlbumsCount = byAlbum.filter((a) => a.name !== "(Unspecified)").length;
+  const currentReportingPeriod =
+    byRoyaltyMonth.length > 0
+      ? byRoyaltyMonth[byRoyaltyMonth.length - 1].label
+      : null;
+
+  const byDsp = finalizeList(dspMap, totalRoyaltyScaled, (e) => {
+    const topSongs = [...e.songMap.values()]
+      .sort((a, b) => compareScaled(b.royaltyScaled, a.royaltyScaled) || b.streams - a.streams)
+      .slice(0, 10)
+      .map((s) => ({
+        isrc: s.isrc,
+        song: s.song,
+        artists: s.artists,
+        album: s.album,
+        count: s.count,
+        streams: s.streams,
+        royaltyScaled: s.royaltyScaled,
+        royaltyNum: scaledToNumber(s.royaltyScaled),
+        sharePct: percentOfScaled(s.royaltyScaled, e.royaltyScaled),
+      }));
+
+    return {
+      platform: e.platform,
+      uniqueTracks: e.tracks.size,
+      uniqueCountries: e.countries.size,
+      dspIds: [...e.dspIds].sort(),
+      topSongs,
+    };
+  });
 
   const byLanguage = finalizeList(languageMap, totalRoyaltyScaled, (e) => ({
     name: e.name,
@@ -399,6 +503,10 @@ export function computeAnalytics(rows) {
     upcScientificCount,
     upcEmptyCount,
     distinctUsers: [...distinctUsers],
+    namedAlbumsCount,
+    hasReportingPeriod: byRoyaltyMonth.length > 0,
+    hasPlatformData: byDsp.length > 0,
+    currentReportingPeriod,
     byCountry,
     byLabel,
     byUserId,
@@ -408,6 +516,7 @@ export function computeAnalytics(rows) {
     byComposer,
     byAlbum,
     byRoyaltyMonth,
+    byRoyaltyYear,
     byDsp,
     byLanguage,
     byGenre,
@@ -429,6 +538,7 @@ const ANALYTICS_SCALED_LIST_KEYS = [
   "byComposer",
   "byAlbum",
   "byRoyaltyMonth",
+  "byRoyaltyYear",
   "byDsp",
   "byLanguage",
   "byGenre",
@@ -468,6 +578,14 @@ function mapScaledArrays(analytics, transformFn) {
       out[key] = analytics[key].map((item) => ({
         ...item,
         royaltyScaled: transformFn(item.royaltyScaled),
+        ...(Array.isArray(item.topSongs)
+          ? {
+              topSongs: item.topSongs.map((s) => ({
+                ...s,
+                royaltyScaled: transformFn(s.royaltyScaled),
+              })),
+            }
+          : {}),
       }));
     }
   }

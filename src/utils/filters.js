@@ -1,5 +1,11 @@
 import { getCountryDisplayName } from "../schema/metadataSchema.js";
 import { compareScaled } from "./decimal.js";
+import {
+  getPeriodOptions,
+  matchesReportingMonth,
+  matchesReportingYear,
+  parseReportingPeriod,
+} from "./period.js";
 
 /**
  * Extracts sorted distinct metadata filter dropdown values from an authorized record set.
@@ -12,6 +18,8 @@ export function extractFilterOptions(records) {
   const songs = new Set();
   const artists = new Set();
   const isrcs = new Set();
+  const albums = new Set();
+  const platforms = new Set();
   const months = new Set();
 
   for (const r of records) {
@@ -22,9 +30,12 @@ export function extractFilterOptions(records) {
     if (r.song) songs.add(r.song);
     if (r.artists) artists.add(r.artists);
     if (r.isrc) isrcs.add(r.isrc);
+    if (r.album && r.album.trim()) albums.add(r.album.trim());
+    if (r.dspPlatform && r.dspPlatform.trim()) platforms.add(r.dspPlatform.trim());
     if (r.royaltyMonth && r.royaltyMonth.trim()) months.add(r.royaltyMonth.trim());
   }
 
+  const periodMeta = getPeriodOptions(records);
   const alphaSort = (a, b) => a.localeCompare(b);
   return {
     countries: [...countries].sort(alphaSort),
@@ -34,7 +45,11 @@ export function extractFilterOptions(records) {
     songs: [...songs].sort(alphaSort),
     artists: [...artists].sort(alphaSort),
     isrcs: [...isrcs].sort(alphaSort),
+    albums: [...albums].sort(alphaSort),
+    platforms: [...platforms].sort(alphaSort),
     months: [...months].sort(alphaSort),
+    years: periodMeta.years,
+    periodMonths: periodMeta.months,
   };
 }
 
@@ -50,7 +65,10 @@ export function filterTransactions(records, filters = {}) {
     song = "ALL",
     artist = "ALL",
     isrc = "ALL",
+    album = "ALL",
+    dspPlatform = "ALL",
     royaltyMonth = "ALL",
+    royaltyYear = "ALL",
     q = "",
   } = filters;
 
@@ -64,7 +82,16 @@ export function filterTransactions(records, filters = {}) {
     if (song && song !== "ALL" && r.song !== song) return false;
     if (artist && artist !== "ALL" && r.artists !== artist) return false;
     if (isrc && isrc !== "ALL" && r.isrc !== isrc) return false;
-    if (royaltyMonth && royaltyMonth !== "ALL" && r.royaltyMonth !== royaltyMonth) return false;
+    if (album && album !== "ALL" && String(r.album || "").trim() !== album) return false;
+    if (
+      dspPlatform &&
+      dspPlatform !== "ALL" &&
+      String(r.dspPlatform || "").trim() !== dspPlatform
+    ) {
+      return false;
+    }
+    if (!matchesReportingMonth(r.royaltyMonth, royaltyMonth)) return false;
+    if (!matchesReportingYear(r.royaltyMonth, royaltyYear)) return false;
 
     if (query) {
       const haystack = [
@@ -81,6 +108,9 @@ export function filterTransactions(records, filters = {}) {
         r.composer,
         r.album,
         r.producer,
+        r.royaltyMonth,
+        r.dspPlatform,
+        r.dspId,
       ]
         .join(" ")
         .toLowerCase();
@@ -97,11 +127,29 @@ export function filterTransactions(records, filters = {}) {
 export function sortTransactions(rows, sortKey = "royalty", sortDir = "desc") {
   const copy = [...rows];
   copy.sort((a, b) => {
+    if (sortKey === "recent") {
+      const pa = parseReportingPeriod(a.royaltyMonth);
+      const pb = parseReportingPeriod(b.royaltyMonth);
+      const pCmp = (pb?.sortOrder || 0) - (pa?.sortOrder || 0);
+      if (pCmp !== 0) return sortDir === "asc" ? -pCmp : pCmp;
+      const dCmp = String(b.releaseDate || "").localeCompare(String(a.releaseDate || ""));
+      if (dCmp !== 0) return sortDir === "asc" ? -dCmp : dCmp;
+      const rowCmp = (b.sourceRowNumber || 0) - (a.sourceRowNumber || 0);
+      return sortDir === "asc" ? -rowCmp : rowCmp;
+    }
+
     let cmp = 0;
     if (sortKey === "royalty") {
       cmp = compareScaled(a.royaltyScaled, b.royaltyScaled);
     } else if (sortKey === "stream") {
       cmp = (Number(a.stream) || 0) - (Number(b.stream) || 0);
+    } else if (sortKey === "royaltyMonth") {
+      const pa = parseReportingPeriod(a.royaltyMonth);
+      const pb = parseReportingPeriod(b.royaltyMonth);
+      cmp = (pa?.sortOrder || 0) - (pb?.sortOrder || 0);
+      if (cmp === 0) {
+        cmp = String(a.royaltyMonth ?? "").localeCompare(String(b.royaltyMonth ?? ""));
+      }
     } else {
       cmp = String(a[sortKey] ?? "").localeCompare(String(b[sortKey] ?? ""));
     }

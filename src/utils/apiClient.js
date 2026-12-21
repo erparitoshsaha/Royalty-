@@ -123,6 +123,48 @@ export async function fetchExportWorkbookData(filters) {
   };
 }
 
+function hydrateComparison(comp) {
+  if (!comp) return null;
+  return {
+    ...comp,
+    previousRoyaltyScaled: BigInt(comp.previousRoyaltyScaled ?? "0"),
+    royaltyDiffScaled: BigInt(comp.royaltyDiffScaled ?? "0"),
+  };
+}
+
+export async function fetchPeriodAnalytics(params = {}) {
+  const qs = buildFilterParams(params);
+  const res = await apiFetch(`/api/royalty/period-analytics${qs ? `?${qs}` : ""}`);
+  if (!res.hasReportingPeriod) {
+    return res;
+  }
+  return {
+    ...res,
+    monthly: res.monthly
+      ? {
+          ...res.monthly,
+          analytics: hydrateAnalytics(res.monthly.analytics),
+          comparison: hydrateComparison(res.monthly.comparison),
+          trend: (res.monthly.trend || []).map((m) => ({
+            ...m,
+            royaltyScaled: BigInt(m.royaltyScaled ?? "0"),
+          })),
+        }
+      : null,
+    yearly: res.yearly
+      ? {
+          ...res.yearly,
+          analytics: hydrateAnalytics(res.yearly.analytics),
+          comparison: hydrateComparison(res.yearly.comparison),
+          calendarMonths: (res.yearly.calendarMonths || []).map((m) => ({
+            ...m,
+            royaltyScaled: BigInt(m.royaltyScaled ?? "0"),
+          })),
+        }
+      : null,
+  };
+}
+
 export function getCsvExportDownloadUrl(filters) {
   const qs = buildFilterParams(filters);
   return `/api/royalty/export/csv${qs ? `?${qs}` : ""}`;

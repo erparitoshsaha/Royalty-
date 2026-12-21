@@ -19,7 +19,7 @@ import {
   parseAndValidateFile,
   exportRejectedRowsCsv,
 } from "../src/utils/importer.js";
-import { computeAnalytics } from "../src/utils/analytics.js";
+import { computeAnalytics, hydrateAnalytics } from "../src/utils/analytics.js";
 import {
   exportWorkbookXlsx,
   exportMetadataCsv,
@@ -34,6 +34,13 @@ import {
 import { createStandaloneServer } from "../server/index.js";
 import { createRoyaltyApiMiddleware } from "../server/royaltyApp.js";
 import { serializeAnalytics } from "../src/utils/analytics.js";
+import {
+  computePeriodComparison,
+  getPeriodOptions,
+  matchesReportingMonth,
+  matchesReportingYear,
+  parseReportingPeriod,
+} from "../src/utils/period.js";
 
 const ROOT = process.cwd();
 const REF_CSV_PATH = path.join(ROOT, "public", "Metadata-Format.csv");
@@ -789,6 +796,394 @@ test("handles Vercel rewrite query (__apiPath) and pre-parsed req.body payloads 
   } finally {
     if (prevVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = prevVercel;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("parses reporting periods accurately without fabricating empty dates and computes monthly/yearly USER reports cleanly on backend", async () => {
+  // 1. Unit checks for parseReportingPeriod & comparisons
+  assert.equal(parseReportingPeriod(""), null);
+  assert.equal(parseReportingPeriod("   "), null);
+
+  const p1 = parseReportingPeriod("2026-10");
+  assert.equal(p1.periodKey, "2026-10");
+  assert.equal(p1.year, "2026");
+  assert.equal(p1.monthNum, 10);
+  assert.equal(p1.label, "October 2026");
+
+  const p2 = parseReportingPeriod("Oct 2025");
+  assert.equal(p2.periodKey, "2025-10");
+  assert.equal(p2.year, "2025");
+  assert.equal(p2.monthNum, 10);
+
+  const p3 = parseReportingPeriod("02/2026");
+  assert.equal(p3.periodKey, "2026-02");
+  assert.equal(p3.label, "February 2026");
+
+  const opts = getPeriodOptions([
+    { royaltyMonth: "2026-02" },
+    { royaltyMonth: "2025-11" },
+    { royaltyMonth: "" },
+    { royaltyMonth: "Jan 2026" },
+  ]);
+  assert.deepEqual(opts.years, ["2025", "2026"]);
+  assert.deepEqual(
+    opts.months.map((m) => m.periodKey),
+    ["2025-11", "2026-01", "2026-02"]
+  );
+  assert.equal(matchesReportingYear("2026-02", "2026"), true);
+  assert.equal(matchesReportingYear("", "2026"), false);
+  assert.equal(matchesReportingMonth("Feb 2026", "2026-02"), true);
+
+  const cmp = computePeriodComparison(150n * 10n ** 12n, 100n * 10n ** 12n, 300, 200);
+  assert.equal(cmp.royaltyDiffScaled, 50n * 10n ** 12n);
+  assert.equal(cmp.royaltyChangePct, 50);
+  assert.equal(cmp.streamsDiff, 100);
+  assert.equal(cmp.streamsChangePct, 50);
+
+  // 2. Backend HTTP tests: empty periods in demo CSV vs populated multi-year CSV
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-periods-"));
+  const srv = createStandaloneServer({
+    storeFilePath: path.join(tmpDir, "periods-store.json"),
+    csvFixturePath: REF_CSV_PATH,
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function apiReq(reqPath, { method = "GET", cookie = "", body } = {}) {
+    const res = await fetch(`${baseUrl}${reqPath}`, {
+      method,
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    const nextCookie = setCookie ? setCookie.split(";")[0] : cookie;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json, text, cookie: nextCookie };
+  }
+
+  try {
+    const adminLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    const adminCookie = adminLogin.cookie;
+
+    const user1Login = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "user1@tkd.dev", password: "UserDemo#2026" },
+    });
+    const user1Cookie = user1Login.cookie;
+
+    // Demo CSV has empty Royalty Month -> backend honestly reports hasReportingPeriod: false
+    const demoPeriodRes = await apiReq("/api/royalty/period-analytics?mode=monthly", {
+      cookie: user1Cookie,
+    });
+    assert.equal(demoPeriodRes.status, 200);
+    assert.equal(demoPeriodRes.json.hasReportingPeriod, false);
+    assert.deepEqual(demoPeriodRes.json.availableMonths, []);
+    assert.deepEqual(demoPeriodRes.json.availableYears, []);
+
+    // Import multi-year, multi-month CSV covering HR Music (user1) and True Knock Digital (user2)
+    const multiPeriodCsv = [
+      METADATA_HEADERS.join(","),
+      "IN,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000001,INHR202501,Track One,HR Singer,Comp,Debut Album,Prod,100,10.00,,,,2025-11-01,2025-11,,",
+      "US,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000002,INHR202601,Track Two,HR Singer,Comp,Second Album,Prod,200,20.00,,,,2026-01-05,2026-01,,",
+      "IN,HR Music,True Knock Industries Pvt. Ltd.,HR Music,P,8910000000002,INHR202601,Track Two,HR Singer,Comp,Second Album,Prod,300,30.00,,,,2026-01-05,2026-02,,",
+      "GB,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000003,INHR202602,Track Three,HR Singer,Comp,Second Album,Prod,100,10.00,,,,2026-02-01,2026-02,,",
+      // Different user (True Knock Digital) must never appear inside user1's analytics/exports
+      "US,TKD Label,TKD Co,True Knock Digital,A,8910000000999,INTKD99999,Other Song,Other Artist,Comp,Other Album,Prod,9999,999.00,,,,2026-02-01,2026-02,,",
+    ].join("\n");
+
+    const impRes = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "multi-period.csv",
+        csvText: multiPeriodCsv,
+        importMode: "replace",
+        dataClassification: "demo",
+      },
+    });
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.json.totalRecords, 5);
+
+    // Verify user1 Monthly Report for Feb 2026 (only HR Music: 30+10=40 royalty, 400 streams vs Jan 2026: 20 royalty, 200 streams)
+    const monthlyFeb = await apiReq(
+      "/api/royalty/period-analytics?mode=monthly&period=2026-02",
+      { cookie: user1Cookie }
+    );
+    assert.equal(monthlyFeb.status, 200);
+    assert.equal(monthlyFeb.json.hasReportingPeriod, true);
+    assert.deepEqual(monthlyFeb.json.availableYears, ["2025", "2026"]);
+    assert.equal(monthlyFeb.json.monthly.selectedPeriod.periodKey, "2026-02");
+    assert.equal(monthlyFeb.json.monthly.analytics.recordCount, 2);
+    assert.equal(monthlyFeb.json.monthly.analytics.totalStreams, 400);
+    assert.equal(
+      monthlyFeb.json.monthly.analytics.totalRoyaltyScaled,
+      (40n * 10n ** 12n).toString()
+    );
+    assert.equal(monthlyFeb.json.monthly.comparison.previousPeriodKey, "2026-01");
+    assert.equal(monthlyFeb.json.monthly.comparison.royaltyChangePct, 100);
+    assert.equal(monthlyFeb.json.monthly.comparison.streamsChangePct, 100);
+    assert.equal(monthlyFeb.json.monthly.trend.length, 3);
+
+    // Verify user1 Yearly Report for 2026 (Jan + Feb 2026 = 60 royalty, 600 streams vs 2025: 10 royalty, 100 streams)
+    const yearly2026 = await apiReq(
+      "/api/royalty/period-analytics?mode=yearly&year=2026",
+      { cookie: user1Cookie }
+    );
+    assert.equal(yearly2026.status, 200);
+    assert.equal(yearly2026.json.yearly.selectedYear, "2026");
+    assert.equal(yearly2026.json.yearly.analytics.recordCount, 3);
+    assert.equal(yearly2026.json.yearly.analytics.totalStreams, 600);
+    assert.equal(
+      yearly2026.json.yearly.analytics.totalRoyaltyScaled,
+      (60n * 10n ** 12n).toString()
+    );
+    assert.equal(yearly2026.json.yearly.comparison.previousYear, "2025");
+    assert.equal(yearly2026.json.yearly.comparison.royaltyChangePct, 500);
+    assert.equal(yearly2026.json.yearly.calendarMonths.length, 12);
+    assert.equal(yearly2026.json.yearly.calendarMonths[0].streams, 200); // Jan
+    assert.equal(yearly2026.json.yearly.calendarMonths[1].streams, 400); // Feb
+    assert.equal(yearly2026.json.yearly.calendarMonths[5].streams, 0); // Jun
+
+    // Verify cross-user isolation on period-analytics & monthly/yearly CSV exports
+    assert.equal(
+      (
+        await apiReq("/api/royalty/period-analytics?userId=True%20Knock%20Digital", {
+          cookie: user1Cookie,
+        })
+      ).status,
+      403
+    );
+
+    const febCsv = await apiReq("/api/royalty/export/csv?royaltyMonth=2026-02", {
+      cookie: user1Cookie,
+    });
+    assert.equal(febCsv.status, 200);
+    assert.equal(parseCsvText(febCsv.text).length, 3); // Header + 2 HR Music rows
+
+    const yr2026Csv = await apiReq("/api/royalty/export/csv?royaltyYear=2026", {
+      cookie: user1Cookie,
+    });
+    assert.equal(yr2026Csv.status, 200);
+    assert.equal(parseCsvText(yr2026Csv.text).length, 4); // Header + 3 HR Music rows
+
+    // Verify album filter + sortKey=recent
+    const albumFiltered = await apiReq(
+      "/api/royalty/transactions?album=Second%20Album&sortKey=recent",
+      { cookie: user1Cookie }
+    );
+    assert.equal(albumFiltered.status, 200);
+    assert.equal(albumFiltered.json.totalRows, 3);
+    assert.equal(albumFiltered.json.rows[0].royaltyMonth, "2026-02");
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("platform analytics handle empty demo DSP columns honestly and populate scoped metrics, charts, filters, and exports when DSP data exists", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-platforms-"));
+  const srv = createStandaloneServer({
+    storeFilePath: path.join(tmpDir, "platforms-store.json"),
+    csvFixturePath: REF_CSV_PATH,
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function apiReq(reqPath, { method = "GET", cookie = "", body } = {}) {
+    const res = await fetch(`${baseUrl}${reqPath}`, {
+      method,
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    const nextCookie = setCookie ? setCookie.split(";")[0] : cookie;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return {
+      status: res.status,
+      json,
+      text,
+      cookie: nextCookie,
+      contentDisposition: res.headers.get("content-disposition") || "",
+    };
+  }
+
+  try {
+    const adminLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    const adminCookie = adminLogin.cookie;
+
+    const user1Login = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "user1@tkd.dev", password: "UserDemo#2026" },
+    });
+    const user1Cookie = user1Login.cookie;
+
+    // 1. Demo CSV has empty DSP (Platform) and DSP ID -> zero invented platforms
+    const demoSummary = await apiReq("/api/royalty/summary", { cookie: user1Cookie });
+    assert.equal(demoSummary.status, 200);
+    assert.equal(demoSummary.json.analytics.hasPlatformData, false);
+    assert.deepEqual(demoSummary.json.analytics.byDsp, []);
+    assert.deepEqual(demoSummary.json.filterOptions.platforms, []);
+
+    // 2. Import dataset with populated DSP (Platform) and DSP ID values across two users
+    const dspCsv = [
+      METADATA_HEADERS.join(","),
+      "IN,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000001,INHR00001,Track One,HR Singer,Comp,Debut Album,Prod,500,50.00,,,,,2026-02,Spotify,DSP001",
+      "US,HR Music,True Knock Industries Pvt. Ltd.,HR Music,P,8910000000002,INHR00002,Track Two,HR Singer,Comp,Debut Album,Prod,300,30.00,,,,,2026-02,Spotify,DSP001",
+      "IN,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000001,INHR00001,Track One,HR Singer,Comp,Debut Album,Prod,150,20.00,,,,,2026-02,Apple Music,DSP002",
+      "US,HR Music,True Knock Industries Pvt. Ltd.,HR Music,A,8910000000001,INHR00001,Track One,HR Singer,Comp,Debut Album,Prod,100,15.00,,,,,2026-02,Apple Music,DSP003",
+      "GB,HR Music,True Knock Industries Pvt. Ltd.,HR Music,P,8910000000003,INHR00003,Track Three,HR Singer,Comp,Second Album,Prod,50,5.00,,,,,2026-02,Apple Music,DSP002",
+      // Different user (True Knock Digital) platform must never leak into user1 analytics or exports
+      "US,TKD Label,TKD Co,True Knock Digital,A,8910000000999,INTKD99999,Other Song,Other Artist,Comp,Other Album,Prod,9999,999.00,,,,,2026-02,YouTube Music,DSP999",
+    ].join("\n");
+
+    const impRes = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "multi-platform.csv",
+        csvText: dspCsv,
+        importMode: "replace",
+        dataClassification: "demo",
+      },
+    });
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.json.totalRecords, 6);
+
+    // 3. Verify scoped platform analytics + hydrated BigInt topSongs metrics for user1
+    const userSummaryRes = await apiReq("/api/royalty/summary", { cookie: user1Cookie });
+    assert.equal(userSummaryRes.status, 200);
+    assert.deepEqual(userSummaryRes.json.filterOptions.platforms, [
+      "Apple Music",
+      "Spotify",
+    ]);
+
+    const analytics = hydrateAnalytics(userSummaryRes.json.analytics);
+    assert.equal(analytics.hasPlatformData, true);
+    assert.equal(analytics.byDsp.length, 2);
+
+    const spotify = analytics.byDsp[0];
+    assert.equal(spotify.platform, "Spotify");
+    assert.equal(spotify.streams, 800);
+    assert.equal(spotify.royaltyScaled, 80n * 10n ** 12n);
+    assert.equal(spotify.uniqueTracks, 2);
+    assert.equal(Math.round(spotify.sharePct * 100), 6666);
+    assert.deepEqual(spotify.dspIds, ["DSP001"]);
+    assert.equal(spotify.topSongs.length, 2);
+    assert.equal(spotify.topSongs[0].song, "Track One");
+    assert.equal(typeof spotify.topSongs[0].royaltyScaled, "bigint");
+    assert.equal(spotify.topSongs[0].royaltyScaled, 50n * 10n ** 12n);
+
+    const apple = analytics.byDsp[1];
+    assert.equal(apple.platform, "Apple Music");
+    assert.equal(apple.streams, 300);
+    assert.equal(apple.royaltyScaled, 40n * 10n ** 12n);
+    assert.equal(apple.uniqueTracks, 2);
+    assert.equal(apple.uniqueCountries, 3);
+    assert.deepEqual(apple.dspIds, ["DSP002", "DSP003"]);
+    assert.equal(apple.topSongs[0].song, "Track One");
+    assert.equal(apple.topSongs[0].streams, 250);
+    assert.equal(apple.topSongs[0].royaltyScaled, 35n * 10n ** 12n);
+
+    // 4. Verify platform filter on analytics + sorted transactions + q search on DSP ID
+    const spotifyFiltered = await apiReq(
+      "/api/royalty/summary?dspPlatform=Spotify",
+      { cookie: user1Cookie }
+    );
+    assert.equal(spotifyFiltered.status, 200);
+    assert.equal(spotifyFiltered.json.analytics.recordCount, 2);
+    assert.equal(spotifyFiltered.json.analytics.totalStreams, 800);
+
+    const appleTx = await apiReq(
+      "/api/royalty/transactions?dspPlatform=Apple%20Music&sortKey=stream",
+      { cookie: user1Cookie }
+    );
+    assert.equal(appleTx.status, 200);
+    assert.equal(appleTx.json.totalRows, 3);
+    assert.equal(appleTx.json.rows[0].stream, 150);
+    assert.equal(appleTx.json.rows[2].stream, 50);
+
+    const dspIdSearch = await apiReq(
+      "/api/royalty/transactions?q=DSP003",
+      { cookie: user1Cookie }
+    );
+    assert.equal(dspIdSearch.status, 200);
+    assert.equal(dspIdSearch.json.totalRows, 1);
+    assert.equal(dspIdSearch.json.rows[0].dspId, "DSP003");
+
+    // 5. Verify cross-user isolation
+    const foreignPlatform = await apiReq(
+      "/api/royalty/summary?dspPlatform=YouTube%20Music",
+      { cookie: user1Cookie }
+    );
+    assert.equal(foreignPlatform.status, 200);
+    assert.equal(foreignPlatform.json.analytics.recordCount, 0);
+
+    const crossUserAttempt = await apiReq(
+      "/api/royalty/summary?userId=True%20Knock%20Digital",
+      { cookie: user1Cookie }
+    );
+    assert.equal(crossUserAttempt.status, 403);
+
+    // 6. Verify platform CSV export + Excel workbook "Platform Breakdown" sheet
+    const spotifyCsvRes = await apiReq(
+      "/api/royalty/export/csv?dspPlatform=Spotify",
+      { cookie: user1Cookie }
+    );
+    assert.equal(spotifyCsvRes.status, 200);
+    assert.match(spotifyCsvRes.contentDisposition, /Platform_Report_Spotify\.csv/);
+    assert.equal(parseCsvText(spotifyCsvRes.text).length, 3);
+
+    const allUserTx = await apiReq("/api/royalty/transactions?pageSize=250", {
+      cookie: user1Cookie,
+    });
+    const hydratedRows = allUserTx.json.rows.map((r) => ({
+      ...r,
+      royaltyScaled: BigInt(r.royaltyScaled ?? 0),
+    }));
+    const xlsxOut = path.join(tmpDir, "platform-report.xlsx");
+    exportWorkbookXlsx({
+      rows: hydratedRows,
+      analytics,
+      filters: {},
+      datasetInfo: { name: "multi-platform.csv" },
+      fileName: xlsxOut,
+    });
+    const wb = XLSX.readFile(xlsxOut);
+    assert.ok(wb.SheetNames.includes("Platform Breakdown"));
+    const platformSheetRows = XLSX.utils.sheet_to_json(wb.Sheets["Platform Breakdown"]);
+    assert.deepEqual(
+      platformSheetRows.map((r) => r.Platform),
+      ["Spotify", "Apple Music"]
+    );
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

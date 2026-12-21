@@ -12,6 +12,14 @@ import {
   sortTransactions,
 } from "../src/utils/filters.js";
 import {
+  computePeriodComparison,
+  getPeriodOptions,
+  matchesReportingMonth,
+  matchesReportingYear,
+  MONTH_FULL_NAMES,
+  MONTH_SHORT_NAMES,
+} from "../src/utils/period.js";
+import {
   exportRejectedRowsCsv,
   parseAndValidateFile,
 } from "../src/utils/importer.js";
@@ -90,7 +98,10 @@ function parseQueryFilters(searchParams) {
     song: searchParams.get("song") || "ALL",
     artist: searchParams.get("artist") || "ALL",
     isrc: searchParams.get("isrc") || "ALL",
+    album: searchParams.get("album") || "ALL",
+    dspPlatform: searchParams.get("dspPlatform") || "ALL",
     royaltyMonth: searchParams.get("royaltyMonth") || "ALL",
+    royaltyYear: searchParams.get("royaltyYear") || "ALL",
     q: searchParams.get("q") || "",
   };
 }
@@ -461,6 +472,174 @@ export function createRoyaltyApiMiddleware(options = {}) {
         });
       }
 
+      // GET /api/royalty/period-analytics (server-scoped Monthly & Yearly breakdowns + comparisons)
+      if (method === "GET" && pathname === "/api/royalty/period-analytics") {
+        const auth = requireAuth();
+        if (!auth) return;
+        const filters = parseQueryFilters(parsedUrl.searchParams);
+        const scoped = checkAndGetScopedRows(auth.user, { ...filters, royaltyMonth: "ALL", royaltyYear: "ALL" });
+        if (!scoped) return;
+
+        const authorizedRows = scoped.authorizedRows;
+        const { months, years } = getPeriodOptions(authorizedRows);
+
+        if (months.length === 0 && years.length === 0) {
+          return sendJson(res, 200, {
+            hasReportingPeriod: false,
+            availableYears: [],
+            availableMonths: [],
+            monthly: null,
+            yearly: null,
+            mappingStatus: scoped.mappingStatus,
+            datasetMeta: state.datasetMeta,
+            reason:
+              "Reporting period (Royalty Month) dates are not populated in your current records.",
+          });
+        }
+
+        // ---- Monthly Report Calculation ----
+        const reqMonthYear = parsedUrl.searchParams.get("monthYear") || "ALL";
+        const monthsInYear =
+          reqMonthYear !== "ALL"
+            ? months.filter((m) => m.year === reqMonthYear)
+            : months;
+        const candidateMonths = monthsInYear.length > 0 ? monthsInYear : months;
+        const reqPeriod = parsedUrl.searchParams.get("period") || "";
+        const selectedMonth =
+          candidateMonths.find((m) => m.periodKey === reqPeriod || m.raw === reqPeriod) ||
+          candidateMonths[candidateMonths.length - 1] ||
+          null;
+
+        let monthly = null;
+        if (selectedMonth) {
+          const monthRows = authorizedRows.filter((r) =>
+            matchesReportingMonth(r.royaltyMonth, selectedMonth.periodKey)
+          );
+          const monthAnalytics = computeAnalytics(monthRows);
+
+          const fullIdx = months.findIndex((m) => m.periodKey === selectedMonth.periodKey);
+          const prevMonthObj = fullIdx > 0 ? months[fullIdx - 1] : null;
+          let comparison = null;
+          if (prevMonthObj) {
+            const prevRows = authorizedRows.filter((r) =>
+              matchesReportingMonth(r.royaltyMonth, prevMonthObj.periodKey)
+            );
+            const prevAnalytics = computeAnalytics(prevRows);
+            const delta = computePeriodComparison(
+              monthAnalytics.totalRoyaltyScaled,
+              prevAnalytics.totalRoyaltyScaled,
+              monthAnalytics.totalStreams,
+              prevAnalytics.totalStreams
+            );
+            comparison = {
+              previousPeriodKey: prevMonthObj.periodKey,
+              previousLabel: prevMonthObj.label,
+              previousRoyaltyScaled: prevAnalytics.totalRoyaltyScaled.toString(),
+              previousStreams: prevAnalytics.totalStreams,
+              royaltyDiffScaled: delta.royaltyDiffScaled.toString(),
+              royaltyChangePct: delta.royaltyChangePct,
+              streamsDiff: delta.streamsDiff,
+              streamsChangePct: delta.streamsChangePct,
+            };
+          }
+
+          const allTrendAnalytics = computeAnalytics(
+            reqMonthYear !== "ALL"
+              ? authorizedRows.filter((r) => matchesReportingYear(r.royaltyMonth, reqMonthYear))
+              : authorizedRows
+          );
+
+          monthly = {
+            filterYear: reqMonthYear,
+            selectedPeriod: selectedMonth,
+            analytics: serializeAnalytics(monthAnalytics),
+            comparison,
+            trend: allTrendAnalytics.byRoyaltyMonth.map((m) => ({
+              ...m,
+              royaltyScaled: m.royaltyScaled.toString(),
+            })),
+          };
+        }
+
+        // ---- Yearly Report Calculation ----
+        const reqYear = parsedUrl.searchParams.get("year") || "";
+        const selectedYear = years.includes(reqYear)
+          ? reqYear
+          : years[years.length - 1] || null;
+
+        let yearly = null;
+        if (selectedYear) {
+          const yearRows = authorizedRows.filter((r) =>
+            matchesReportingYear(r.royaltyMonth, selectedYear)
+          );
+          const yearAnalytics = computeAnalytics(yearRows);
+
+          const yIdx = years.indexOf(selectedYear);
+          const prevYear = yIdx > 0 ? years[yIdx - 1] : null;
+          let comparison = null;
+          if (prevYear) {
+            const prevYearRows = authorizedRows.filter((r) =>
+              matchesReportingYear(r.royaltyMonth, prevYear)
+            );
+            const prevYearAnalytics = computeAnalytics(prevYearRows);
+            const delta = computePeriodComparison(
+              yearAnalytics.totalRoyaltyScaled,
+              prevYearAnalytics.totalRoyaltyScaled,
+              yearAnalytics.totalStreams,
+              prevYearAnalytics.totalStreams
+            );
+            comparison = {
+              previousYear: prevYear,
+              previousRoyaltyScaled: prevYearAnalytics.totalRoyaltyScaled.toString(),
+              previousStreams: prevYearAnalytics.totalStreams,
+              royaltyDiffScaled: delta.royaltyDiffScaled.toString(),
+              royaltyChangePct: delta.royaltyChangePct,
+              streamsDiff: delta.streamsDiff,
+              streamsChangePct: delta.streamsChangePct,
+            };
+          }
+
+          const byMonthNum = new Map();
+          for (const m of yearAnalytics.byRoyaltyMonth) {
+            if (m.monthNum >= 1 && m.monthNum <= 12) {
+              byMonthNum.set(m.monthNum, m);
+            }
+          }
+          const calendarMonths = Array.from({ length: 12 }, (_, idx) => {
+            const num = idx + 1;
+            const mm = String(num).padStart(2, "0");
+            const existing = byMonthNum.get(num);
+            return {
+              monthNum: num,
+              periodKey: `${selectedYear}-${mm}`,
+              monthShort: MONTH_SHORT_NAMES[idx],
+              label: `${MONTH_FULL_NAMES[idx]} ${selectedYear}`,
+              count: existing ? existing.count : 0,
+              streams: existing ? existing.streams : 0,
+              royaltyScaled: existing ? existing.royaltyScaled.toString() : "0",
+              royaltyNum: existing ? existing.royaltyNum : 0,
+            };
+          });
+
+          yearly = {
+            selectedYear,
+            analytics: serializeAnalytics(yearAnalytics),
+            comparison,
+            calendarMonths,
+          };
+        }
+
+        return sendJson(res, 200, {
+          hasReportingPeriod: true,
+          availableYears: years,
+          availableMonths: months,
+          monthly,
+          yearly,
+          mappingStatus: scoped.mappingStatus,
+          datasetMeta: state.datasetMeta,
+        });
+      }
+
       // GET /api/royalty/export/csv
       if (method === "GET" && pathname === "/api/royalty/export/csv") {
         const auth = requireAuth();
@@ -473,9 +652,17 @@ export function createRoyaltyApiMiddleware(options = {}) {
           METADATA_HEADERS,
           scoped.filteredRows.map(recordToSourceObject)
         );
-        const filename = state.datasetMeta?.isDemo
-          ? "TKD_DEMO_Royalty_Transactions.csv"
-          : "TKD_Royalty_Transactions.csv";
+        const demoPrefix = state.datasetMeta?.isDemo ? "TKD_DEMO_" : "TKD_";
+        const filename =
+          filters.dspPlatform && filters.dspPlatform !== "ALL"
+            ? `${demoPrefix}Platform_Report_${filters.dspPlatform.replace(/[^A-Za-z0-9_-]+/g, "_")}.csv`
+            : filters.royaltyMonth && filters.royaltyMonth !== "ALL"
+            ? `${demoPrefix}Monthly_Report_${filters.royaltyMonth}.csv`
+            : filters.royaltyYear && filters.royaltyYear !== "ALL"
+            ? `${demoPrefix}Yearly_Report_${filters.royaltyYear}.csv`
+            : state.datasetMeta?.isDemo
+            ? "TKD_DEMO_Royalty_Transactions.csv"
+            : "TKD_Royalty_Transactions.csv";
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
