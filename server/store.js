@@ -365,22 +365,55 @@ export async function createRoyaltyStore({
     }
   }
 
-  // Restore all 8,460 demo records automatically if no active dataset is loaded
-  if (state.records.length === 0) {
-    const demo = await parseDemoCsvRecords();
-    state.records = demo.records;
-    state.datasetMeta = demo.datasetMeta;
-    state.importHistory.unshift({
-      name: "Metadata-Format.csv",
-      added: demo.records.length,
-      invalid: demo.datasetMeta.summary.invalidCount,
-      duplicates: demo.datasetMeta.summary.duplicateCount,
-      mode: "replace",
-      classification: "demo",
-      when: demo.datasetMeta.importedAt,
-      result: "Restored Demo Working Dataset",
-      actor: "system",
-    });
+  const defaultSource = csvFixturePath
+    ? "demo"
+    : String(process.env.DEFAULT_DATA_SOURCE || "synthetic").trim().toLowerCase();
+
+  const wasUntouchedSystemDemo =
+    state.records.length > 0 &&
+    defaultSource !== "demo" &&
+    state.datasetMeta?.dataClassification === "demo" &&
+    state.importHistory.length === 1 &&
+    state.importHistory[0]?.actor === "system" &&
+    state.importHistory[0]?.name === "Metadata-Format.csv";
+
+  // Seed default working dataset automatically if no active dataset is loaded
+  // (or if only an untouched old system-seeded demo store exists).
+  // Uses TKD_Synthetic_Test_Metadata.csv (2,520 rows) by default so fresh local boots
+  // and Vercel serverless cold starts work immediately without manual switching, while
+  // preserving Metadata-Format.csv (8,460 rows) when csvFixturePath or DEFAULT_DATA_SOURCE=demo is set.
+  if (state.records.length === 0 || wasUntouchedSystemDemo) {
+    if (defaultSource === "demo") {
+      const demo = await parseDemoCsvRecords();
+      state.records = demo.records;
+      state.datasetMeta = demo.datasetMeta;
+      state.importHistory.unshift({
+        name: "Metadata-Format.csv",
+        added: demo.records.length,
+        invalid: demo.datasetMeta.summary.invalidCount,
+        duplicates: demo.datasetMeta.summary.duplicateCount,
+        mode: "replace",
+        classification: "demo",
+        when: demo.datasetMeta.importedAt,
+        result: "Restored Demo Working Dataset",
+        actor: "system",
+      });
+    } else {
+      const synthetic = await parseSyntheticCsvRecords();
+      state.records = synthetic.records;
+      state.datasetMeta = synthetic.datasetMeta;
+      state.importHistory.unshift({
+        name: "TKD_Synthetic_Test_Metadata.csv",
+        added: synthetic.records.length,
+        invalid: synthetic.datasetMeta.summary.invalidCount,
+        duplicates: synthetic.datasetMeta.summary.duplicateCount,
+        mode: "replace",
+        classification: synthetic.datasetMeta.dataClassification,
+        when: synthetic.datasetMeta.importedAt,
+        result: "Loaded Default Synthetic Test Dataset",
+        actor: "system",
+      });
+    }
     datasetNeedsSeedPersist = true;
   }
 

@@ -978,7 +978,7 @@ export function RoyaltyAnalyticsView({ analytics }) {
                 searchValue: (r) => r.artists || "",
                 render: (r) =>
                   r.artists ? (
-                    <span>{r.artists}</span>
+                    <span className="wrap-cell">{r.artists}</span>
                   ) : (
                     <span className="muted-dash">—</span>
                   ),

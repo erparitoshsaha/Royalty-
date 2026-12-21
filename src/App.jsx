@@ -109,10 +109,11 @@ function App() {
 
   const [datasetInfo, setDatasetInfo] = useState({
     sourceType: "loading",
-    dataClassification: "demo",
+    dataClassification: "synthetic",
     isDemo: true,
+    isSynthetic: true,
     label: "Loading Active Dataset...",
-    fileName: "Metadata-Format.csv",
+    fileName: "TKD_Synthetic_Test_Metadata.csv",
     importedAt: null,
   });
   const [analytics, setAnalytics] = useState(EMPTY_ANALYTICS);

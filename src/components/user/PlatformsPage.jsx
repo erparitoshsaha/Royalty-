@@ -186,7 +186,7 @@ export default function PlatformsPage({
   }, [hasPlatformData, royaltyYear, availableYears]);
 
   const comparisonChartData = byDsp.slice(0, 12).map((p) => ({
-    name: p.platform,
+    name: p.platform.length > 15 ? `${p.platform.slice(0, 14)}…` : p.platform,
     fullName: p.platform,
     royalty: p.royaltyNum,
     royaltyScaled: p.royaltyScaled,
@@ -437,17 +437,21 @@ export default function PlatformsPage({
               </div>
             </div>
             {comparisonChartData.length > 0 ? (
-              <ResponsiveContainer width="100%" height={245}>
+              <ResponsiveContainer width="100%" height={280}>
                 <ComposedChart
                   data={comparisonChartData}
-                  margin={{ top: 10, right: 12, left: 4, bottom: 10 }}
+                  margin={{ top: 10, right: 12, left: 4, bottom: 18 }}
                 >
                   <CartesianGrid stroke="#eceff3" vertical={false} />
                   <XAxis
                     dataKey="name"
+                    interval={0}
+                    angle={-25}
+                    textAnchor="end"
+                    height={58}
                     axisLine={false}
                     tickLine={false}
-                    tick={{ fill: "#344767", fontSize: 11.5 }}
+                    tick={{ fill: "#344767", fontSize: 11 }}
                   />
                   <YAxis
                     yAxisId="r"
@@ -528,7 +532,7 @@ export default function PlatformsPage({
                   </ResponsiveContainer>
                 </div>
                 <div className="legend-list">
-                  {pieData.slice(0, 6).map((x, i) => (
+                  {pieData.map((x, i) => (
                     <div key={x.name}>
                       <span>
                         <i

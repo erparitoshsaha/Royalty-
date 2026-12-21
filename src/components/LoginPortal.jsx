@@ -136,8 +136,8 @@ export default function LoginPortal({
             </b>
             <span>
               {" "}
-              Active file: <b>{datasetMeta?.fileName || "Metadata-Format.csv"}</b> (
-              {formatCount(datasetMeta?.summary?.validCount || 8460)} records).{" "}
+              Active file: <b>{datasetMeta?.fileName || "TKD_Synthetic_Test_Metadata.csv"}</b> (
+              {formatCount(datasetMeta?.summary?.validCount || 2520)} records).{" "}
               {datasetMeta?.isSynthetic
                 ? "Synthetic User IDs (SYN-USR-101..105) and test accounts below are synthetic fixtures only and never represent real TKD customers."
                 : datasetMeta?.isDemo
@@ -199,9 +199,12 @@ export default function LoginPortal({
           <div className="notice" style={{ marginBottom: 14 }}>
             <Database size={16} />
             <span>
-              <b>Vercel Ephemeral Mode (`/tmp`):</b> All 8,460 demo rows & seeded accounts work
-              across requests. Set <code>POSTGRES_URL</code> or <code>DATABASE_URL</code> in
-              Vercel Environment Variables for permanent storage of new users/uploads.
+              <b>Vercel Ephemeral Mode (`/tmp`):</b> All{" "}
+              {formatCount(datasetMeta?.summary?.validCount || 2520)}{" "}
+              {datasetMeta?.isDemo ? "demo" : datasetMeta?.isSynthetic ? "synthetic test" : "active"}{" "}
+              rows & seeded accounts work across requests. Set <code>POSTGRES_URL</code> or{" "}
+              <code>DATABASE_URL</code> in Vercel Environment Variables for permanent storage of new
+              users/uploads.
             </span>
           </div>
         )}

@@ -1735,3 +1735,150 @@ test("displays multiple artists in the same label and multi-artist rows comma-se
     assert.ok(lbl.artists.includes(", "), `${lbl.name} artists must be comma-separated`);
   }
 });
+
+test("Auto-loads Synthetic Test CSV (2,520 rows) by default on fresh boots and Vercel cold starts without manual switching", async () => {
+  assert.ok(
+    fs.existsSync(path.join(ROOT, "fixtures", "TKD_Synthetic_Test_Metadata.csv")),
+    "fixtures/TKD_Synthetic_Test_Metadata.csv must exist for Vercel serverless includeFiles"
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-default-synth-"));
+  const prevVercel = process.env.VERCEL;
+  const prevDefaultSource = process.env.DEFAULT_DATA_SOURCE;
+
+  try {
+    process.env.VERCEL = "1";
+    delete process.env.DEFAULT_DATA_SOURCE;
+
+    // 1. Fresh Vercel cold start with NO csvFixturePath automatically seeds TKD_Synthetic_Test_Metadata.csv
+    const vercelHandler = createRoyaltyApiMiddleware({
+      storeFilePath: path.join(tmpDir, "vercel-cold-store.json"),
+    });
+
+    function invokeMock({ url, method = "GET", headers = {}, body }) {
+      return new Promise((resolve, reject) => {
+        const chunks = [];
+        const res = {
+          statusCode: 200,
+          headers: {},
+          setHeader(k, v) {
+            this.headers[k.toLowerCase()] = v;
+          },
+          end(data) {
+            if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+            const text = Buffer.concat(chunks).toString("utf8");
+            let json = null;
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+            resolve({ status: this.statusCode, headers: this.headers, text, json });
+          },
+        };
+        const req = {
+          url,
+          method,
+          headers: { host: "royalty-theta.vercel.app", "x-forwarded-proto": "https", ...headers },
+          body,
+          on() {},
+        };
+        vercelHandler(req, res, (err) => (err ? reject(err) : resolve({ status: 404, text: "" })));
+      });
+    }
+
+    const coldSession = await invokeMock({ url: "/api/auth/session" });
+    assert.equal(coldSession.status, 200);
+    assert.equal(coldSession.json.datasetMeta.fileName, "TKD_Synthetic_Test_Metadata.csv");
+    assert.equal(coldSession.json.datasetMeta.sourceType, "synthetic-test");
+    assert.equal(coldSession.json.datasetMeta.dataClassification, "synthetic");
+    assert.equal(coldSession.json.datasetMeta.isSynthetic, true);
+    assert.equal(coldSession.json.datasetMeta.summary.validCount, 2520);
+    const devEmails = coldSession.json.devAccounts.map((a) => a.email);
+    assert.ok(devEmails.includes("synth1@tkd.test"));
+    assert.ok(devEmails.includes("synth5@tkd.test"));
+    assert.ok(devEmails.includes("admin@tkd.dev"));
+
+    // Log in immediately as synth1@tkd.test without ever calling switch-source
+    const loginSynth = await invokeMock({
+      url: "/api/auth/login",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: { identifier: "synth1@tkd.test", password: "UserDemo#2026" },
+    });
+    assert.equal(loginSynth.status, 200);
+    const synthCookie = String(loginSynth.headers["set-cookie"] || "").split(";")[0];
+    assert.ok(synthCookie.startsWith("tkd_session="));
+
+    const synthSummary = await invokeMock({
+      url: "/api/royalty/summary",
+      headers: { cookie: synthCookie },
+    });
+    assert.equal(synthSummary.status, 200);
+    assert.equal(synthSummary.json.authorizedCount, 504);
+    assert.equal(synthSummary.json.analytics.byDsp.length, 7);
+    assert.equal(synthSummary.json.analytics.byCountry.length, 10);
+    assert.equal(synthSummary.json.analytics.byRoyaltyMonth.length, 36);
+    assert.deepEqual(synthSummary.json.filterOptions.years, ["2024", "2025", "2026"]);
+
+    // 2. Explicit DEFAULT_DATA_SOURCE=demo preserves original 8,460-row Metadata-Format.csv startup option
+    process.env.DEFAULT_DATA_SOURCE = "demo";
+    const demoDefaultHandler = createRoyaltyApiMiddleware({
+      storeFilePath: path.join(tmpDir, "demo-override-store.json"),
+    });
+    const demoSession = await new Promise((resolve, reject) => {
+      const chunks = [];
+      demoDefaultHandler(
+        { url: "/api/auth/session", method: "GET", headers: { host: "localhost:5180" }, on() {} },
+        {
+          statusCode: 200,
+          headers: {},
+          setHeader(k, v) {
+            this.headers[k.toLowerCase()] = v;
+          },
+          end(data) {
+            if (data) chunks.push(Buffer.from(String(data)));
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          },
+        },
+        reject
+      );
+    });
+    assert.equal(demoSession.datasetMeta.fileName, "Metadata-Format.csv");
+    assert.equal(demoSession.datasetMeta.summary.validCount, 8460);
+    assert.equal(demoSession.datasetMeta.dataClassification, "demo");
+
+    // 3. Removing DEFAULT_DATA_SOURCE upgrades that untouched system-seeded demo store once to Synthetic
+    delete process.env.DEFAULT_DATA_SOURCE;
+    const upgradedHandler = createRoyaltyApiMiddleware({
+      storeFilePath: path.join(tmpDir, "demo-override-store.json"),
+    });
+    const upgradedSession = await new Promise((resolve, reject) => {
+      const chunks = [];
+      upgradedHandler(
+        { url: "/api/auth/session", method: "GET", headers: { host: "localhost:5180" }, on() {} },
+        {
+          statusCode: 200,
+          headers: {},
+          setHeader(k, v) {
+            this.headers[k.toLowerCase()] = v;
+          },
+          end(data) {
+            if (data) chunks.push(Buffer.from(String(data)));
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          },
+        },
+        reject
+      );
+    });
+    assert.equal(upgradedSession.datasetMeta.fileName, "TKD_Synthetic_Test_Metadata.csv");
+    assert.equal(upgradedSession.datasetMeta.summary.validCount, 2520);
+    assert.equal(upgradedSession.datasetMeta.isSynthetic, true);
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevDefaultSource === undefined) delete process.env.DEFAULT_DATA_SOURCE;
+    else process.env.DEFAULT_DATA_SOURCE = prevDefaultSource;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

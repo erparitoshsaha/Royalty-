@@ -525,7 +525,7 @@ export function CountriesPage({ filterOptions }) {
             </select>
           </div>
 
-          <div className="control-group" style={{ minWidth: 210, flex: 1 }}>
+          <div className="control-group control-group-search">
             <label htmlFor="country-song-search">Filter Songs / Countries</label>
             <div className="filter-search" style={{ width: "100%" }}>
               <Search size={14} />
@@ -542,7 +542,6 @@ export function CountriesPage({ filterOptions }) {
           <button
             type="button"
             className="reset-btn"
-            style={{ alignSelf: "flex-end" }}
             onClick={() => {
               setCountry("ALL");
               setMonthNum("ALL");
@@ -656,15 +655,26 @@ export function CountriesPage({ filterOptions }) {
         {loading && !analytics ? (
           <div className="empty">Loading country breakdown chart...</div>
         ) : chartData.length > 0 ? (
-          <ResponsiveContainer width="100%" height={260}>
-            <ComposedChart data={chartData} margin={{ top: 10, right: 14, left: 4, bottom: 10 }}>
+          <ResponsiveContainer width="100%" height={chartMode === "countries" ? 260 : 285}>
+            <ComposedChart
+              data={chartData}
+              margin={{
+                top: 10,
+                right: 14,
+                left: 4,
+                bottom: chartMode === "countries" ? 10 : 18,
+              }}
+            >
               <CartesianGrid stroke="#eceff3" vertical={false} />
               <XAxis
                 dataKey="name"
+                interval={0}
+                angle={chartMode === "countries" ? 0 : -22}
+                textAnchor={chartMode === "countries" ? "middle" : "end"}
+                height={chartMode === "countries" ? 30 : 56}
                 axisLine={false}
                 tickLine={false}
-                minTickGap={12}
-                tick={{ fill: "#344767", fontSize: 11.5 }}
+                tick={{ fill: "#344767", fontSize: 11 }}
               />
               <YAxis yAxisId="r" axisLine={false} tickLine={false} tick={{ fill: "#7b809a", fontSize: 10.5 }} />
               <YAxis
