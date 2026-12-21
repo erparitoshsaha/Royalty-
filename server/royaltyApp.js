@@ -7,6 +7,7 @@ import {
   serializeRecord,
 } from "../src/utils/analytics.js";
 import {
+  extractCascadedFilterOptions,
   extractFilterOptions,
   filterTransactions,
   sortTransactions,
@@ -102,6 +103,7 @@ function parseQueryFilters(searchParams) {
     dspPlatform: searchParams.get("dspPlatform") || "ALL",
     royaltyMonth: searchParams.get("royaltyMonth") || "ALL",
     royaltyYear: searchParams.get("royaltyYear") || "ALL",
+    monthNum: searchParams.get("monthNum") || "ALL",
     q: searchParams.get("q") || "",
   };
 }
@@ -282,6 +284,8 @@ export function createRoyaltyApiMiddleware(options = {}) {
                 email: u.email,
                 displayName: u.displayName,
                 role: u.role,
+                accountType: u.accountType,
+                isSyntheticTestAccount: Boolean(u.isSyntheticTestAccount),
                 mappedUserIds: u.mappedUserIds,
               }))
           : [];
@@ -421,10 +425,15 @@ export function createRoyaltyApiMiddleware(options = {}) {
 
         const analytics = computeAnalytics(scoped.filteredRows);
         const filterOptions = extractFilterOptions(scoped.authorizedRows);
+        const scopedOptions = extractCascadedFilterOptions(
+          scoped.authorizedRows,
+          filters
+        );
 
         return sendJson(res, 200, {
           analytics: serializeAnalytics(analytics),
           filterOptions,
+          scopedOptions,
           matchedCount: scoped.filteredRows.length,
           authorizedCount: scoped.authorizedRows.length,
           totalDatasetCount:
@@ -967,7 +976,11 @@ export function createRoyaltyApiMiddleware(options = {}) {
         }
         const importMode = body.importMode === "append" ? "append" : "replace";
         const targetClass =
-          body.dataClassification === "production" ? "production" : "demo";
+          body.dataClassification === "production"
+            ? "production"
+            : body.dataClassification === "synthetic"
+            ? "synthetic"
+            : "demo";
 
         if (
           importMode === "append" &&
@@ -975,7 +988,7 @@ export function createRoyaltyApiMiddleware(options = {}) {
           state.datasetMeta?.dataClassification !== targetClass
         ) {
           return sendJson(res, 400, {
-            error: `Cannot append ${targetClass} records onto active ${state.datasetMeta?.dataClassification} dataset. Switch to Replace mode to prevent mixing demo and production data.`,
+            error: `Cannot append ${targetClass} records onto active ${state.datasetMeta?.dataClassification} dataset. Switch to Replace mode to prevent mixing demo, synthetic, and production data.`,
           });
         }
 
@@ -1015,7 +1028,11 @@ export function createRoyaltyApiMiddleware(options = {}) {
         }
         const importMode = body.importMode === "append" ? "append" : "replace";
         const targetClass =
-          body.dataClassification === "production" ? "production" : "demo";
+          body.dataClassification === "production"
+            ? "production"
+            : body.dataClassification === "synthetic"
+            ? "synthetic"
+            : "demo";
 
         if (
           importMode === "append" &&
@@ -1045,13 +1062,21 @@ export function createRoyaltyApiMiddleware(options = {}) {
 
         const now = new Date().toISOString();
         const isProdData = targetClass === "production";
+        const isSyntheticData = targetClass === "synthetic";
         state.records = nextRecords;
         state.datasetMeta = {
-          sourceType: isProdData ? "production-imported" : "demo-imported",
+          sourceType: isProdData
+            ? "production-imported"
+            : isSyntheticData
+            ? "synthetic-test"
+            : "demo-imported",
           dataClassification: targetClass,
           isDemo: !isProdData,
+          isSynthetic: isSyntheticData,
           label: isProdData
-            ? "Production Royalty Dataset (Replaced Demo Data)"
+            ? "Production Royalty Dataset (Replaced Test Data)"
+            : isSyntheticData
+            ? "Synthetic Test Dataset (Imported — SYNTHETIC TEST DATA)"
             : "Imported Demo/Test Metadata Dataset",
           fileName: parsed.fileName,
           importedAt: now,
@@ -1115,6 +1140,64 @@ export function createRoyaltyApiMiddleware(options = {}) {
           "RESTORE_DEMO_DATASET",
           "Metadata-Format.csv",
           `Restored ${demo.records.length} demo records`
+        );
+        await store.persist({ includeDataset: true });
+        return sendJson(res, 200, {
+          ok: true,
+          datasetMeta: state.datasetMeta,
+          totalRecords: state.records.length,
+        });
+      }
+
+      // POST /api/admin/dataset/switch-source (explicitly switch between Original Demo CSV & Synthetic Test CSV)
+      if (method === "POST" && pathname === "/api/admin/dataset/switch-source") {
+        const auth = requireAdmin();
+        if (!auth) return;
+        const body = await readJsonBody(req);
+        const targetSource = body.source === "synthetic" ? "synthetic" : "demo";
+        const confirmReplaceProduction = Boolean(body.confirmReplaceProduction);
+
+        if (
+          state.datasetMeta?.dataClassification === "production" &&
+          !confirmReplaceProduction
+        ) {
+          return sendJson(res, 409, {
+            error:
+              "Production dataset is currently active. Loading demo or synthetic test data is blocked unless explicitly confirmed so production records are never replaced silently.",
+          });
+        }
+
+        const loaded =
+          targetSource === "synthetic"
+            ? await store.parseSyntheticCsvRecords()
+            : await store.parseDemoCsvRecords();
+
+        state.records = loaded.records;
+        state.datasetMeta = loaded.datasetMeta;
+        if (targetSource === "synthetic") {
+          store.ensureSyntheticUsersPresent();
+        }
+        state.importHistory.unshift({
+          name: loaded.datasetMeta.fileName,
+          added: loaded.records.length,
+          invalid: loaded.datasetMeta.summary.invalidCount,
+          duplicates: loaded.datasetMeta.summary.duplicateCount,
+          mode: "replace",
+          classification: loaded.datasetMeta.dataClassification,
+          when: loaded.datasetMeta.importedAt,
+          result:
+            targetSource === "synthetic"
+              ? `Loaded ${loaded.records.length} Synthetic Test Records`
+              : `Restored ${loaded.records.length} Original Demo Records`,
+          actor: auth.user.email,
+        });
+        store.addAuditLog(
+          auth.user,
+          targetSource === "synthetic"
+            ? "SWITCH_SOURCE_SYNTHETIC"
+            : "SWITCH_SOURCE_DEMO",
+          loaded.datasetMeta.fileName,
+          `Records=${loaded.records.length}`
         );
         await store.persist({ includeDataset: true });
         return sendJson(res, 200, {

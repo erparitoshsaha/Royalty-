@@ -138,7 +138,7 @@ export function MissingPeriodState({
         )}
         {onGoToOverview && (
           <button type="button" className="secondary-btn" onClick={onGoToOverview}>
-            Back to Overview
+            Back to Dashboard
           </button>
         )}
       </div>

@@ -239,3 +239,9 @@ export const restoreDemoDatasetOnServer = () =>
   apiFetch("/api/admin/dataset/restore-demo", {
     method: "POST",
   });
+
+export const switchDatasetSourceOnServer = (source, confirmReplaceProduction = false) =>
+  apiFetch("/api/admin/dataset/switch-source", {
+    method: "POST",
+    body: JSON.stringify({ source, confirmReplaceProduction }),
+  });

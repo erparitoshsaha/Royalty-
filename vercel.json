@@ -8,7 +8,7 @@
   ],
   "functions": {
     "api/index.js": {
-      "includeFiles": "fixtures/Metadata-Format.csv",
+      "includeFiles": "fixtures/*.csv",
       "maxDuration": 30
     }
   }

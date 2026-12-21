@@ -2,10 +2,81 @@ import { getCountryDisplayName } from "../schema/metadataSchema.js";
 import { compareScaled } from "./decimal.js";
 import {
   getPeriodOptions,
+  matchesMonthNumber,
   matchesReportingMonth,
   matchesReportingYear,
+  MONTH_FULL_NAMES,
   parseReportingPeriod,
 } from "./period.js";
+
+function extractAvailableMonthNumsAndYears(records) {
+  const monthNums = new Set();
+  const years = new Set();
+  for (const r of records) {
+    const parsed = parseReportingPeriod(r.royaltyMonth);
+    if (!parsed) continue;
+    if (parsed.monthNum >= 1 && parsed.monthNum <= 12) monthNums.add(parsed.monthNum);
+    if (parsed.year) years.add(parsed.year);
+  }
+  return {
+    months: [...monthNums]
+      .sort((a, b) => a - b)
+      .map((m) => ({
+        monthNum: m,
+        value: String(m),
+        label: MONTH_FULL_NAMES[m - 1],
+      })),
+    years: [...years].sort((a, b) => a.localeCompare(b)),
+  };
+}
+
+/**
+ * Computes cascading option lists for sequential selection flows:
+ *   Countries page: Country -> Month -> Year
+ *   Platforms page: Platform -> Country -> Month -> Year
+ * Strictly scoped to the authenticated user's authorized rows.
+ */
+export function extractCascadedFilterOptions(authorizedRows, filters = {}) {
+  const { country = "ALL", dspPlatform = "ALL", monthNum = "ALL" } = filters;
+
+  const countryBaseRows =
+    country && country !== "ALL"
+      ? authorizedRows.filter((r) => r.country === country)
+      : authorizedRows;
+  const countryMonthsMeta = extractAvailableMonthNumsAndYears(countryBaseRows);
+  const countryMonthRows =
+    monthNum && monthNum !== "ALL"
+      ? countryBaseRows.filter((r) => matchesMonthNumber(r.royaltyMonth, monthNum))
+      : countryBaseRows;
+  const countryYearsMeta = extractAvailableMonthNumsAndYears(countryMonthRows);
+
+  const platformBaseRows =
+    dspPlatform && dspPlatform !== "ALL"
+      ? authorizedRows.filter((r) => String(r.dspPlatform || "").trim() === dspPlatform)
+      : authorizedRows;
+  const platCountries = new Set();
+  for (const r of platformBaseRows) {
+    if (r.country) platCountries.add(r.country);
+  }
+  const platformCountryRows =
+    country && country !== "ALL"
+      ? platformBaseRows.filter((r) => r.country === country)
+      : platformBaseRows;
+  const platformMonthsMeta = extractAvailableMonthNumsAndYears(platformCountryRows);
+  const platformMonthRows =
+    monthNum && monthNum !== "ALL"
+      ? platformCountryRows.filter((r) => matchesMonthNumber(r.royaltyMonth, monthNum))
+      : platformCountryRows;
+  const platformYearsMeta = extractAvailableMonthNumsAndYears(platformMonthRows);
+
+  return {
+    countryMonths: countryMonthsMeta.months,
+    countryYears: countryYearsMeta.years,
+    platformCountries: [...platCountries].sort((a, b) => a.localeCompare(b)),
+    platformMonths: platformMonthsMeta.months,
+    platformYears: platformYearsMeta.years,
+  };
+}
 
 /**
  * Extracts sorted distinct metadata filter dropdown values from an authorized record set.
@@ -69,6 +140,7 @@ export function filterTransactions(records, filters = {}) {
     dspPlatform = "ALL",
     royaltyMonth = "ALL",
     royaltyYear = "ALL",
+    monthNum = "ALL",
     q = "",
   } = filters;
 
@@ -92,6 +164,7 @@ export function filterTransactions(records, filters = {}) {
     }
     if (!matchesReportingMonth(r.royaltyMonth, royaltyMonth)) return false;
     if (!matchesReportingYear(r.royaltyMonth, royaltyYear)) return false;
+    if (!matchesMonthNumber(r.royaltyMonth, monthNum)) return false;
 
     if (query) {
       const haystack = [

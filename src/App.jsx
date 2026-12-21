@@ -47,6 +47,7 @@ import {
   getCsvExportDownloadUrl,
   logoutSession,
   restoreDemoDatasetOnServer,
+  switchDatasetSourceOnServer,
 } from "./utils/apiClient";
 import { formatCount, formatScaledDecimal } from "./utils/decimal";
 import {
@@ -81,7 +82,7 @@ const EMPTY_FILTER_OPTIONS = {
 };
 
 const ADMIN_NAV = [
-  { label: "Overview", icon: LayoutDashboard },
+  { label: "Dashboard", icon: LayoutDashboard },
   { label: "Royalty Analytics", icon: Activity },
   { label: "Country Breakdown", icon: Globe2 },
   { label: "Transactions", icon: Wallet },
@@ -91,7 +92,7 @@ const ADMIN_NAV = [
 ];
 
 const USER_NAV = [
-  { label: "Overview", icon: LayoutDashboard },
+  { label: "Dashboard", icon: LayoutDashboard },
   { label: "My Royalties", icon: Wallet },
   { label: "Monthly Reports", icon: CalendarDays },
   { label: "Yearly Reports", icon: BarChart3 },
@@ -133,7 +134,7 @@ function App() {
   const [storageMode, setStorageMode] = useState("local-file");
   const [exportBusy, setExportBusy] = useState(false);
 
-  const [page, setPage] = useState("Overview");
+  const [page, setPage] = useState("Dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
 
   // Filters scoped server-side
@@ -254,7 +255,7 @@ function App() {
     if (nextPage === "Transactions" && txPageSize === 15) {
       setTxPageSize(50);
       setTxPage(1);
-    } else if (nextPage === "Overview" && txPageSize === 50) {
+    } else if (nextPage === "Dashboard" && txPageSize === 50) {
       setTxPageSize(15);
       setTxPage(1);
     }
@@ -275,7 +276,7 @@ function App() {
 
   const handleAuthenticated = async (user) => {
     resetFilters();
-    setPage("Overview");
+    setPage("Dashboard");
     setCurrentUser(user);
     await refreshSession();
   };
@@ -284,7 +285,7 @@ function App() {
     try {
       await logoutSession();
     } finally {
-      setPage("Overview");
+      setPage("Dashboard");
       setCurrentUser(null);
       setAnalytics(EMPTY_ANALYTICS);
       setTxRows([]);
@@ -312,6 +313,27 @@ function App() {
       await loadSummaryAndTransactions();
     } catch (err) {
       setDataError(err.message || "Failed to restore demo CSV.");
+    }
+  };
+
+  const handleSwitchSource = async (source) => {
+    setDataError("");
+    const isProdActive = datasetInfo?.dataClassification === "production";
+    if (isProdActive) {
+      const ok = window.confirm(
+        `Production dataset (${datasetInfo?.fileName}) is currently active. Are you sure you want to replace it in this workspace with ${
+          source === "synthetic" ? "Synthetic Test Data" : "Original Demo CSV"
+        }?`
+      );
+      if (!ok) return;
+    }
+    try {
+      await switchDatasetSourceOnServer(source, isProdActive);
+      resetFilters();
+      await refreshSession();
+      await loadSummaryAndTransactions();
+    } catch (err) {
+      setDataError(err.message || "Failed to switch data source.");
     }
   };
 
@@ -468,7 +490,11 @@ function App() {
               <span>
                 {isAdmin
                   ? `${formatCount(authorizedCount)} records (${
-                      datasetInfo.isDemo ? "Demo CSV" : "Production CSV"
+                      datasetInfo.isSynthetic
+                        ? "Synthetic Test CSV"
+                        : datasetInfo.isDemo
+                        ? "Demo CSV"
+                        : "Production CSV"
                     })`
                   : mappingStatus === "UNMAPPED_PENDING"
                   ? "Pending Admin User ID mapping"
@@ -589,7 +615,9 @@ function App() {
           <div className="page-heading">
             <div>
               <div className="eyebrow">
-                {datasetInfo?.isDemo
+                {datasetInfo?.isSynthetic
+                  ? "TKD ROYALTY PORTAL · SYNTHETIC TEST DATA (NON-PRODUCTION)"
+                  : datasetInfo?.isDemo
                   ? "TKD ROYALTY PORTAL · DEMO WORKING DATASET (NON-PRODUCTION)"
                   : "TKD ROYALTY PORTAL · PRODUCTION DATASET"}
               </div>
@@ -625,12 +653,20 @@ function App() {
             <div className="demo-warning-strip" role="status">
               <AlertTriangle size={18} />
               <div>
-                <b>DEMO DATA ACTIVE ({formatCount(datasetInfo?.summary?.validCount || 8460)} RECORDS FROM Metadata-Format.csv) — NON-PRODUCTION TESTING</b>
+                <b>
+                  {datasetInfo?.isSynthetic
+                    ? `SYNTHETIC TEST DATA ACTIVE (${formatCount(
+                        datasetInfo?.summary?.validCount || 2520
+                      )} RECORDS FROM ${datasetInfo?.fileName || "TKD_Synthetic_Test_Metadata.csv"}) — NON-PRODUCTION TESTING`
+                    : `DEMO DATA ACTIVE (${formatCount(
+                        datasetInfo?.summary?.validCount || 8460
+                      )} RECORDS FROM Metadata-Format.csv) — NON-PRODUCTION TESTING`}
+                </b>
                 <span>
                   {" "}
-                  This dataset and all dev test accounts are active for development and role
-                  verification. Demo User IDs are not real production customer account IDs. When real
-                  production data arrives, Admin can replace this dataset without rebuilding.
+                  {datasetInfo?.isSynthetic
+                    ? "Synthetic users (SYN-USR-101..105) and 2,520 test records span 10 countries, 3 years × 12 months, and 7 platforms cleanly separated from original demo and production data."
+                    : "This dataset and all dev test accounts are active for development and role verification. Demo User IDs are not real production customer account IDs. When real production data arrives, Admin can replace this dataset without rebuilding."}
                 </span>
               </div>
             </div>
@@ -644,10 +680,16 @@ function App() {
                 <div className="dataset-title-row">
                   <span
                     className={`dataset-pill ${
-                      datasetInfo?.isDemo ? "demo-working" : "production-imported"
+                      datasetInfo?.isSynthetic
+                        ? "synthetic-test"
+                        : datasetInfo?.isDemo
+                        ? "demo-working"
+                        : "production-imported"
                     }`}
                   >
-                    {datasetInfo?.isDemo
+                    {datasetInfo?.isSynthetic
+                      ? "SYNTHETIC TEST DATA"
+                      : datasetInfo?.isDemo
                       ? "DEMO WORKING DATASET"
                       : "PRODUCTION DATASET ACTIVE"}
                   </span>
@@ -659,13 +701,15 @@ function App() {
                 </div>
                 <small>
                   {isAdmin
-                    ? datasetInfo?.isDemo
+                    ? datasetInfo?.isSynthetic
+                      ? "Synthetic Test CSV is active with 5 synthetic user identities (SYN-USR-101..105) separated from Label metadata and preserved alongside original Demo CSV."
+                      : datasetInfo?.isDemo
                       ? "All 8,460 rows of Metadata-Format.csv are loaded and active across all Admin analytics, tables, filters, and exports."
                       : `Production dataset imported ${
                           datasetInfo?.importedAt
                             ? new Date(datasetInfo.importedAt).toLocaleString()
                             : ""
-                        }. Separated from demo data.`
+                        }. Separated from demo and synthetic test data.`
                     : mappingStatus === "UNMAPPED_PENDING"
                     ? "Your dev test account does not yet have a mapped metadata User ID. Contact an Administrator to assign records."
                     : `Showing only royalty records matching your mapped metadata User ID(s): ${currentUser.mappedUserIds.join(
@@ -675,6 +719,17 @@ function App() {
               </div>
             </div>
             <div className="dataset-banner-actions">
+              {isAdmin &&
+                datasetInfo?.dataClassification !== "production" &&
+                datasetInfo?.sourceType !== "synthetic-test" && (
+                  <button
+                    type="button"
+                    className="secondary-btn compact"
+                    onClick={() => handleSwitchSource("synthetic")}
+                  >
+                    Load Synthetic Test CSV
+                  </button>
+                )}
               {isAdmin && datasetInfo?.sourceType !== "demo-working" && (
                 <button
                   type="button"
@@ -983,6 +1038,7 @@ function App() {
                   datasetInfo={datasetInfo}
                   onCommitImport={handleCommitImport}
                   onRestoreDemo={handleRestoreDemo}
+                  onSwitchSource={handleSwitchSource}
                   importHistory={importHistory}
                 />
               )}
@@ -1086,7 +1142,7 @@ function App() {
                 </span>
               </div>
 
-              {page === "Overview" && (
+              {page === "Dashboard" && (
                 <>
                   <OverviewCharts analytics={analytics} />
                   <TransactionTable

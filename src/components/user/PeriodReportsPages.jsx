@@ -88,7 +88,7 @@ export function MonthlyReportsPage({
         title="Monthly Reports Not Available Yet"
         description="Your current royalty dataset does not contain monthly reporting dates."
         onGoToRoyalties={() => onNavigate("My Royalties")}
-        onGoToOverview={() => onNavigate("Overview")}
+        onGoToOverview={() => onNavigate("Dashboard")}
       />
     );
   }
@@ -258,6 +258,7 @@ export function MonthlyReportsPage({
               dataKey="name"
               axisLine={false}
               tickLine={false}
+              minTickGap={14}
               tick={{ fill: "#344767", fontSize: 11.5 }}
             />
             <YAxis axisLine={false} tickLine={false} tick={{ fill: "#7b809a", fontSize: 10.5 }} />
@@ -267,6 +268,11 @@ export function MonthlyReportsPage({
               dataKey="royalty"
               radius={[6, 6, 0, 0]}
               maxBarSize={44}
+              cursor="pointer"
+              onClick={(barData) => {
+                const pk = barData?.periodKey || barData?.payload?.periodKey;
+                if (pk) setSelectedPeriod(pk);
+              }}
             >
               {trendChartData.map((entry) => (
                 <Cell
@@ -426,7 +432,7 @@ export function YearlyReportsPage({
         title="Yearly Reports Not Available Yet"
         description="Your current royalty dataset does not contain yearly reporting dates."
         onGoToRoyalties={() => onNavigate("My Royalties")}
-        onGoToOverview={() => onNavigate("Overview")}
+        onGoToOverview={() => onNavigate("Dashboard")}
       />
     );
   }
@@ -568,9 +574,10 @@ export function YearlyReportsPage({
             <CartesianGrid stroke="#eceff3" vertical={false} />
             <XAxis
               dataKey="name"
+              interval={0}
               axisLine={false}
               tickLine={false}
-              tick={{ fill: "#344767", fontSize: 11.5 }}
+              tick={{ fill: "#344767", fontSize: 11 }}
             />
             <YAxis axisLine={false} tickLine={false} tick={{ fill: "#7b809a", fontSize: 10.5 }} />
             <Tooltip content={<SimpleChartTooltip />} />
@@ -585,7 +592,7 @@ export function YearlyReportsPage({
         </ResponsiveContainer>
       </section>
 
-      {/* Country-wise & Top Songs Breakdown for Year */}
+      {/* Country-wise & Platform-wise Breakdown for Year */}
       <div className="user-tables-split">
         <BreakdownTable
           title={`Countries in ${activeYear}`}
@@ -629,48 +636,111 @@ export function YearlyReportsPage({
           ]}
         />
 
-        <BreakdownTable
-          title={`Top-Performing Songs in ${activeYear}`}
-          subtitle="Ranked by total royalty earned during the year."
-          rows={yAnalytics.byTrack}
-          getRowKey={(r) => `${r.isrc}-${r.song}`}
-          searchPlaceholder="Search song..."
-          pageSizeDefault={10}
-          columns={[
-            {
-              key: "song",
-              label: "Song",
-              sortType: "string",
-              render: (r) => (
-                <div>
-                  <b>{r.song}</b>
-                  <div className="sub-text">{r.artists}</div>
+        {yAnalytics.byDsp && yAnalytics.byDsp.length > 0 ? (
+          <BreakdownTable
+            title={`Platforms in ${activeYear}`}
+            subtitle="Yearly royalty and stream performance by DSP."
+            rows={yAnalytics.byDsp}
+            getRowKey={(r) => r.platform}
+            searchPlaceholder="Search platform..."
+            pageSizeDefault={10}
+            columns={[
+              {
+                key: "platform",
+                label: "Platform",
+                sortType: "string",
+                render: (r) => <b>{r.platform}</b>,
+              },
+              {
+                key: "uniqueTracks",
+                label: "Songs",
+                sortType: "number",
+                render: (r) => formatCount(r.uniqueTracks ?? 0),
+              },
+              {
+                key: "streams",
+                label: "Streams",
+                sortType: "number",
+                render: (r) => formatCount(r.streams),
+              },
+              {
+                key: "royaltyScaled",
+                label: "Royalty",
+                sortType: "bigint",
+                render: (r) => (
+                  <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
+                ),
+              },
+              {
+                key: "sharePct",
+                label: "Share",
+                sortType: "number",
+                render: (r) => `${r.sharePct.toFixed(1)}%`,
+              },
+            ]}
+          />
+        ) : (
+          <section className="panel report-panel">
+            <div className="tkd-panel-head">
+              <div className="tkd-head-left">
+                <div className="tkd-icon-badge blue">
+                  <BarChart3 size={20} />
                 </div>
-              ),
-            },
-            {
-              key: "streams",
-              label: "Streams",
-              sortType: "number",
-              render: (r) => formatCount(r.streams),
-            },
-            {
-              key: "royaltyScaled",
-              label: "Royalty",
-              sortType: "bigint",
-              render: (r) => (
-                <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
-              ),
-            },
-            {
-              key: "sharePct",
-              label: "Share",
-              sortType: "number",
-              render: (r) => `${r.sharePct.toFixed(1)}%`,
-            },
-          ]}
-        />
+                <div className="tkd-head-titles">
+                  <h2>Platforms in {activeYear}</h2>
+                  <p>Yearly royalty performance by streaming platform.</p>
+                </div>
+              </div>
+            </div>
+            <div className="empty">
+              Platform data will appear when DSP (Platform) values are available for {activeYear}.
+            </div>
+          </section>
+        )}
       </div>
+
+      {/* Top-Performing Songs for Year */}
+      <BreakdownTable
+        title={`Top-Performing Songs in ${activeYear}`}
+        subtitle="Ranked by total royalty earned during the year."
+        rows={yAnalytics.byTrack}
+        getRowKey={(r) => `${r.isrc}-${r.song}`}
+        searchPlaceholder="Search song..."
+        pageSizeDefault={10}
+        columns={[
+          {
+            key: "song",
+            label: "Song",
+            sortType: "string",
+            render: (r) => (
+              <div>
+                <b>{r.song}</b>
+                <div className="sub-text">{r.artists}</div>
+              </div>
+            ),
+          },
+          {
+            key: "streams",
+            label: "Streams",
+            sortType: "number",
+            render: (r) => formatCount(r.streams),
+          },
+          {
+            key: "royaltyScaled",
+            label: "Royalty",
+            sortType: "bigint",
+            render: (r) => (
+              <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
+            ),
+          },
+          {
+            key: "sharePct",
+            label: "Share",
+            sortType: "number",
+            render: (r) => `${r.sharePct.toFixed(1)}%`,
+          },
+        ]}
+      />
     </div>
   );
 }

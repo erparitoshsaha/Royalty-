@@ -36,7 +36,7 @@ const EMPTY_FILTER_OPTIONS = {
 };
 
 const PAGE_DESCRIPTIONS = {
-  Overview: "Your key earnings, streams, catalogue totals, and recent royalty updates.",
+  Dashboard: "Your key earnings, streams, catalogue totals, and recent royalty updates.",
   "My Royalties": "Search, sort, and browse every royalty payout linked to your account.",
   "Monthly Reports": "Select a month and year to review earnings and compare against the prior month.",
   "Yearly Reports": "Select a year to see annual royalty totals and month-by-month performance.",
@@ -175,8 +175,10 @@ export default function UserPortal({
       <div className="page-heading">
         <div>
           <div className="eyebrow">
-            {datasetInfo?.isDemo
-              ? "TKD ROYALTY PORTAL · DEMO SAMPLE DATA"
+            {datasetInfo?.isSynthetic
+              ? "TKD ROYALTY PORTAL · SYNTHETIC TEST DATA (USER-WISE)"
+              : datasetInfo?.isDemo
+              ? "TKD ROYALTY PORTAL · DEMO SAMPLE DATA (USER-WISE)"
               : "MY ROYALTY PORTAL"}
           </div>
           <h1>{page}</h1>
@@ -184,13 +186,14 @@ export default function UserPortal({
         </div>
       </div>
 
-      {/* Single Clean Demo Mode Indicator */}
+      {/* Single Clean Test / Demo Mode Indicator */}
       {datasetInfo?.isDemo && (
         <div className="user-demo-pill-bar" role="status">
           <AlertTriangle size={15} />
           <span>
-            <b>Sample Demo Mode:</b> Showing {formatCount(authorizedCount)} sample records assigned to
-            your test account (non-production data).
+            <b>{datasetInfo?.isSynthetic ? "Synthetic Test Data:" : "Sample Demo Mode:"}</b> Showing{" "}
+            {formatCount(authorizedCount)} records scoped strictly to your User ID (
+            {currentUser?.mappedUserIds?.join(", ") || currentUser?.email} · non-production).
           </span>
         </div>
       )}
@@ -217,7 +220,7 @@ export default function UserPortal({
         </div>
       )}
 
-      {page === "Overview" && (
+      {page === "Dashboard" && (
         <UserOverviewPage
           analytics={summaryAnalytics}
           recentRows={recentRows}

@@ -6,6 +6,7 @@
 
 import {
   DATA_CLASSIFICATION_DEMO,
+  DATA_CLASSIFICATION_SYNTHETIC,
   DATA_CLASSIFICATION_PRODUCTION,
 } from "../config/environment.js";
 import { hydrateRecord, serializeRecord } from "./analytics.js";
@@ -27,8 +28,12 @@ export function isDemoDatasetPayload(payload) {
   if (!payload || typeof payload !== "object") return false;
   return (
     payload.isDemo === true ||
+    payload.isSynthetic === true ||
     payload.dataClassification === DATA_CLASSIFICATION_DEMO ||
+    payload.dataClassification === DATA_CLASSIFICATION_SYNTHETIC ||
     payload.sourceType === "demo-working" ||
+    payload.sourceType === "demo-imported" ||
+    payload.sourceType === "synthetic-test" ||
     payload.sourceType === "demo-fixture" ||
     payload.sourceType === "reference"
   );

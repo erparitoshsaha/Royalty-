@@ -39,6 +39,24 @@ export default function LoginPortal({
   const datasetMeta = sessionInfo?.datasetMeta;
   const devAccounts = sessionInfo?.devAccounts || [];
   const devQuickEnabled = Boolean(sessionInfo?.devSessionEnabled);
+  const activeClassification = datasetMeta?.dataClassification || "demo";
+
+  const visibleDevAccounts = devAccounts.filter((acc) => {
+    if (acc.role === "ADMIN" || !acc.mappedUserIds?.length) return true;
+    if (activeClassification === "synthetic") {
+      return Boolean(acc.isSyntheticTestAccount);
+    }
+    return !acc.isSyntheticTestAccount;
+  });
+
+  const sortedDevAccounts = [...visibleDevAccounts].sort((a, b) => {
+    const score = (acc) => {
+      if (acc.role === "ADMIN") return 0;
+      if (acc.mappedUserIds?.length) return 1;
+      return 2;
+    };
+    return score(a) - score(b);
+  });
 
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
@@ -110,7 +128,9 @@ export default function LoginPortal({
           <AlertTriangle size={18} />
           <div>
             <b>
-              {datasetMeta?.isDemo
+              {datasetMeta?.isSynthetic
+                ? "SYNTHETIC TEST DATA ACTIVE — NON-PRODUCTION TESTING ENVIRONMENT"
+                : datasetMeta?.isDemo
                 ? "DEMO WORKING DATASET ACTIVE — NON-PRODUCTION ENVIRONMENT"
                 : "PRODUCTION DATASET ACTIVE"}
             </b>
@@ -118,7 +138,9 @@ export default function LoginPortal({
               {" "}
               Active file: <b>{datasetMeta?.fileName || "Metadata-Format.csv"}</b> (
               {formatCount(datasetMeta?.summary?.validCount || 8460)} records).{" "}
-              {datasetMeta?.isDemo
+              {datasetMeta?.isSynthetic
+                ? "Synthetic User IDs (SYN-USR-101..105) and test accounts below are synthetic fixtures only and never represent real TKD customers."
+                : datasetMeta?.isDemo
                 ? "Demo User IDs and dev test accounts below are for role-based testing only and do not represent real TKD customer accounts."
                 : "Authenticated production portal."}
             </span>
@@ -217,15 +239,20 @@ export default function LoginPortal({
                 <div className="dev-quick-head">
                   <Database size={15} />
                   <div>
-                    <b>Development Test Accounts (Non-Production Demo Access)</b>
+                    <b>
+                      {activeClassification === "synthetic"
+                        ? "Synthetic & Development Test Accounts (SYNTHETIC TEST DATA)"
+                        : "Development Test Accounts (Non-Production Demo Access)"}
+                    </b>
                     <span>
-                      Starts a real server-side HTTP-only session to test Admin (all 8,460 rows)
-                      vs Customer User scoping. Automatically disabled once production data is loaded.
+                      Starts a real server-side HTTP-only session to verify strict per-User-ID
+                      isolation (Admin all records vs single Customer User). Disabled automatically in
+                      Production mode.
                     </span>
                   </div>
                 </div>
                 <div className="dev-account-grid">
-                  {devAccounts.map((acc) => (
+                  {sortedDevAccounts.map((acc) => (
                     <button
                       key={acc.id}
                       type="button"
@@ -237,15 +264,19 @@ export default function LoginPortal({
                         <span className={`role-pill ${acc.role === "ADMIN" ? "admin" : "user"}`}>
                           {acc.role}
                         </span>
-                        <span className="dev-tag">DEV TEST</span>
+                        <span
+                          className={`dev-tag ${acc.isSyntheticTestAccount ? "synthetic" : ""}`}
+                        >
+                          {acc.isSyntheticTestAccount ? "SYNTHETIC USER" : "DEV TEST"}
+                        </span>
                       </div>
                       <b>{acc.displayName}</b>
                       <small>{acc.email}</small>
                       <small className="muted">
                         {acc.role === "ADMIN"
-                          ? "Authorized: All 8,460 demo records"
+                          ? "Authorized: All active records"
                           : acc.mappedUserIds?.length
-                          ? `Mapped demo User ID: ${acc.mappedUserIds.join(", ")}`
+                          ? `User ID: ${acc.mappedUserIds.join(", ")}`
                           : "Unmapped: 0 records (Pending state)"}
                       </small>
                     </button>

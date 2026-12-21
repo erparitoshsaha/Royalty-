@@ -135,6 +135,14 @@ export function matchesReportingMonth(rawMonth, targetPeriod) {
   return Boolean(parsed && parsed.periodKey === String(targetPeriod));
 }
 
+export function matchesMonthNumber(rawMonth, targetMonthNum) {
+  if (!targetMonthNum || targetMonthNum === "ALL") return true;
+  const num = Number(targetMonthNum);
+  if (!Number.isInteger(num) || num < 1 || num > 12) return false;
+  const parsed = parseReportingPeriod(rawMonth);
+  return Boolean(parsed && parsed.monthNum === num);
+}
+
 export function getPeriodOptions(records) {
   const monthMap = new Map();
   const yearSet = new Set();

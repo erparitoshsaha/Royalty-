@@ -28,6 +28,7 @@ export default function ImportWorkflow({
   datasetInfo,
   onCommitImport,
   onRestoreDemo,
+  onSwitchSource,
   importHistory,
 }) {
   const fileRef = useRef(null);
@@ -153,13 +154,99 @@ export default function ImportWorkflow({
               <UploadCloud size={22} />
             </div>
             <div className="tkd-head-titles">
-              <h2>Admin Dataset Import & Production Replacement (CSV or Excel)</h2>
+              <h2>Data Source Selector &amp; Admin Import (CSV or Excel)</h2>
               <p>
-                Import 21-column CSV (`Metadata-Format.csv` schema) or Excel workbooks directly
-                without rebuilding. Switch between Demo Working Data and Production Royalty Data
-                cleanly without mixing records.
+                Switch cleanly between Original Demo CSV, Synthetic Test CSV, and Production uploads
+                without ever mixing datasets silently.
               </p>
             </div>
+          </div>
+        </div>
+
+        {/* 3-Concept Clear Data Source Selector */}
+        <div className="source-selector-grid">
+          <div
+            className={`source-card ${
+              datasetInfo?.sourceType === "demo-working" ? "active" : ""
+            }`}
+          >
+            <div>
+              <span className="dataset-pill demo-working">1. ORIGINAL DEMO CSV</span>
+              <b>Metadata-Format.csv (8,460 rows)</b>
+              <small>
+                Original 21-column sample dataset with empty Royalty Month &amp; DSP fields preserved
+                intact.
+              </small>
+            </div>
+            <button
+              type="button"
+              className={
+                datasetInfo?.sourceType === "demo-working"
+                  ? "primary-btn compact"
+                  : "secondary-btn compact"
+              }
+              disabled={datasetInfo?.sourceType === "demo-working"}
+              onClick={() => (onSwitchSource ? onSwitchSource("demo") : onRestoreDemo?.())}
+            >
+              {datasetInfo?.sourceType === "demo-working"
+                ? "Active Source"
+                : "Load Original Demo CSV"}
+            </button>
+          </div>
+
+          <div
+            className={`source-card ${
+              datasetInfo?.sourceType === "synthetic-test" ? "active" : ""
+            }`}
+          >
+            <div>
+              <span className="dataset-pill synthetic-test">2. SYNTHETIC TEST CSV</span>
+              <b>TKD_Synthetic_Test_Metadata.csv (2,520 rows)</b>
+              <small>
+                5 Synthetic Users (SYN-USR-101..105), 10 Countries, 3 Years × 12 Months, and 7 DSP
+                platforms for full testing.
+              </small>
+            </div>
+            <button
+              type="button"
+              className={
+                datasetInfo?.sourceType === "synthetic-test"
+                  ? "primary-btn compact"
+                  : "secondary-btn compact"
+              }
+              disabled={datasetInfo?.sourceType === "synthetic-test"}
+              onClick={() => onSwitchSource?.("synthetic")}
+            >
+              {datasetInfo?.sourceType === "synthetic-test"
+                ? "Active Source"
+                : "Load Synthetic Test Data"}
+            </button>
+          </div>
+
+          <div
+            className={`source-card ${
+              datasetInfo?.dataClassification === "production" ? "active" : ""
+            }`}
+          >
+            <div>
+              <span className="dataset-pill production-imported">3. FUTURE PRODUCTION DATA</span>
+              <b>Admin Production Upload</b>
+              <small>
+                Protected classification for real customer royalties. Never mixed or overwritten by
+                demo/synthetic data without confirmation.
+              </small>
+            </div>
+            <button
+              type="button"
+              className="secondary-btn compact"
+              onClick={() => {
+                setTargetClassification("production");
+                setImportMode("replace");
+                fileRef.current?.click();
+              }}
+            >
+              <UploadCloud size={14} /> Upload Production CSV
+            </button>
           </div>
         </div>
 
@@ -173,7 +260,17 @@ export default function ImportWorkflow({
                 if (activeClassification !== "production") setImportMode("replace");
               }}
             >
-              Production Dataset (Replace Demo)
+              Production Dataset (Replace Test)
+            </button>
+            <button
+              type="button"
+              className={targetClassification === "synthetic" ? "active" : ""}
+              onClick={() => {
+                setTargetClassification("synthetic");
+                if (activeClassification !== "synthetic") setImportMode("replace");
+              }}
+            >
+              Synthetic Test Data
             </button>
             <button
               type="button"
@@ -183,7 +280,7 @@ export default function ImportWorkflow({
                 if (activeClassification !== "demo") setImportMode("replace");
               }}
             >
-              Demo / Test Dataset
+              Demo Dataset
             </button>
           </div>
 
@@ -271,7 +368,11 @@ export default function ImportWorkflow({
               {isParsing
                 ? "Server is parsing and validating all rows..."
                 : `Upload ${
-                    targetClassification === "production" ? "Production" : "Demo/Test"
+                    targetClassification === "production"
+                      ? "Production"
+                      : targetClassification === "synthetic"
+                      ? "Synthetic Test"
+                      : "Demo"
                   } CSV or Excel (.csv, .xlsx, .xls)`}
             </b>
             <span>

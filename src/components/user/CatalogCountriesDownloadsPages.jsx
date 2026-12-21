@@ -317,9 +317,11 @@ export function SongsAndAlbumsPage({ filterOptions }) {
 
 export function CountriesPage({ filterOptions }) {
   const [country, setCountry] = useState("ALL");
-  const [song, setSong] = useState("ALL");
+  const [monthNum, setMonthNum] = useState("ALL");
+  const [royaltyYear, setRoyaltyYear] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [analytics, setAnalytics] = useState(null);
+  const [scopedOptions, setScopedOptions] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -331,11 +333,13 @@ export function CountriesPage({ filterOptions }) {
       try {
         const res = await fetchRoyaltySummary({
           country,
-          song,
+          monthNum,
+          royaltyYear,
           q: searchQuery,
         });
         if (!active) return;
         setAnalytics(res.analytics);
+        setScopedOptions(res.scopedOptions || null);
       } catch (err) {
         if (!active) return;
         setErrorMsg(err.message || "Unable to load country analytics.");
@@ -347,122 +351,264 @@ export function CountriesPage({ filterOptions }) {
     return () => {
       active = false;
     };
-  }, [country, song, searchQuery]);
+  }, [country, monthNum, royaltyYear, searchQuery]);
+
+  const availableCountries = filterOptions?.countries || [];
+  const availableMonths =
+    country !== "ALL"
+      ? scopedOptions?.countryMonths || []
+      : [];
+  const availableYears =
+    country !== "ALL"
+      ? scopedOptions?.countryYears || []
+      : [];
+
+  // Keep Year valid when Month or Country changes
+  useEffect(() => {
+    if (
+      royaltyYear !== "ALL" &&
+      availableYears.length > 0 &&
+      !availableYears.includes(royaltyYear)
+    ) {
+      setRoyaltyYear("ALL");
+    }
+  }, [royaltyYear, availableYears]);
+
+  const handleCountryChange = (nextCountry) => {
+    setCountry(nextCountry);
+    setMonthNum("ALL");
+    setRoyaltyYear("ALL");
+  };
+
+  const handleMonthChange = (nextMonth) => {
+    setMonthNum(nextMonth);
+    setRoyaltyYear("ALL");
+  };
 
   const byCountry = analytics?.byCountry || [];
+  const byTrack = analytics?.byTrack || [];
+  const byRoyaltyMonth = analytics?.byRoyaltyMonth || [];
   const topByRoyalty = byCountry[0];
-  const topByStreams =
-    byCountry.length > 0
-      ? [...byCountry].sort((a, b) => b.streams - a.streams)[0]
-      : null;
 
-  const chartData = byCountry.slice(0, 12).map((c) => ({
-    name: c.code,
-    fullName: c.name && c.name !== c.code ? `${c.name} (${c.code})` : c.code,
-    royalty: c.royaltyNum,
-    royaltyScaled: c.royaltyScaled,
-    streams: c.streams,
-    count: c.count,
-    sharePct: c.sharePct,
-  }));
+  const selectedCountryName =
+    country !== "ALL" ? getCountryDisplayName(country) || country : "All Countries";
+  const selectedMonthLabel =
+    monthNum !== "ALL"
+      ? availableMonths.find((m) => m.value === monthNum)?.label || `Month ${monthNum}`
+      : "";
+  const selectionLabel = [
+    selectedCountryName,
+    selectedMonthLabel || null,
+    royaltyYear !== "ALL" ? royaltyYear : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  // Chart data: when a specific country is chosen, plot monthly trend (if present) or top songs in that country; otherwise compare countries
+  const chartMode =
+    country !== "ALL"
+      ? byRoyaltyMonth.length > 1
+        ? "monthly"
+        : "songs"
+      : "countries";
+
+  const chartData =
+    chartMode === "monthly"
+      ? byRoyaltyMonth.map((m) => ({
+          name: m.shortLabel || m.month,
+          fullName: m.label || m.month,
+          royalty: m.royaltyNum,
+          royaltyScaled: m.royaltyScaled,
+          streams: m.streams,
+          count: m.count,
+        }))
+      : chartMode === "songs"
+      ? byTrack.slice(0, 12).map((t) => ({
+          name: t.song.length > 16 ? `${t.song.slice(0, 15)}…` : t.song,
+          fullName: `${t.song} — ${t.artists}`,
+          royalty: t.royaltyNum,
+          royaltyScaled: t.royaltyScaled,
+          streams: t.streams,
+          count: t.count,
+        }))
+      : byCountry.slice(0, 12).map((c) => ({
+          name: c.code,
+          fullName: c.name && c.name !== c.code ? `${c.name} (${c.code})` : c.code,
+          royalty: c.royaltyNum,
+          royaltyScaled: c.royaltyScaled,
+          streams: c.streams,
+          count: c.count,
+          sharePct: c.sharePct,
+        }));
 
   return (
     <div className="user-page-stack">
-      <div className="user-stats-grid-3">
-        <SimpleStatCard
-          title="Countries Reached"
-          value={formatCount(byCountry.length)}
-          icon={Globe2}
-          variant="blue"
-          subtitle="Markets with streams & royalties"
-        />
-        <SimpleStatCard
-          title="Top Country by Royalty"
-          value={topByRoyalty ? topByRoyalty.name || topByRoyalty.code : "—"}
-          icon={TrendingUp}
-          variant="pink"
-          subtitle={
-            topByRoyalty
-              ? `${formatScaledDecimal(topByRoyalty.royaltyScaled, {
-                  minDecimals: 2,
-                  maxDecimals: 4,
-                })} (${topByRoyalty.sharePct.toFixed(1)}% share)`
-              : "No records"
-          }
-        />
-        <SimpleStatCard
-          title="Top Country by Streams"
-          value={topByStreams ? topByStreams.name || topByStreams.code : "—"}
-          icon={Music2}
-          variant="orange"
-          subtitle={
-            topByStreams ? `${formatCount(topByStreams.streams)} streams` : "No records"
-          }
-        />
+      {/* Guided Country -> Month -> Year Selection Controls */}
+      <div className="panel report-controls-card">
+        <div className="report-controls-left" style={{ flexWrap: "wrap", width: "100%" }}>
+          <div className="control-group">
+            <label htmlFor="country-step-select">1. Select Country</label>
+            <select
+              id="country-step-select"
+              aria-label="1. Select Country"
+              value={country}
+              onChange={(e) => handleCountryChange(e.target.value)}
+            >
+              <option value="ALL">All Countries ({availableCountries.length})</option>
+              {availableCountries.map((c) => {
+                const region = getCountryDisplayName(c);
+                return (
+                  <option key={c} value={c}>
+                    {region && region !== c ? `${region} (${c})` : c}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div className="control-group">
+            <label htmlFor="country-month-select">2. Select Month</label>
+            <select
+              id="country-month-select"
+              aria-label="2. Select Month"
+              value={monthNum}
+              disabled={country === "ALL" || availableMonths.length === 0}
+              onChange={(e) => handleMonthChange(e.target.value)}
+            >
+              <option value="ALL">
+                {country === "ALL"
+                  ? "Select a country first"
+                  : availableMonths.length === 0
+                  ? "No monthly dates in dataset"
+                  : `All Available Months (${availableMonths.length})`}
+              </option>
+              {availableMonths.map((mo) => (
+                <option key={mo.value} value={mo.value}>
+                  {mo.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="control-group">
+            <label htmlFor="country-year-select">3. Select Year</label>
+            <select
+              id="country-year-select"
+              aria-label="3. Select Year"
+              value={royaltyYear}
+              disabled={country === "ALL" || availableYears.length === 0}
+              onChange={(e) => setRoyaltyYear(e.target.value)}
+            >
+              <option value="ALL">
+                {country === "ALL"
+                  ? "Select a country first"
+                  : availableYears.length === 0
+                  ? "No year dates in dataset"
+                  : `All Available Years (${availableYears.length})`}
+              </option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="control-group" style={{ minWidth: 210, flex: 1 }}>
+            <label htmlFor="country-song-search">Filter Songs / Countries</label>
+            <div className="filter-search" style={{ width: "100%" }}>
+              <Search size={14} />
+              <input
+                id="country-song-search"
+                aria-label="Search country or song"
+                placeholder="Search song, artist, or country..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="reset-btn"
+            style={{ alignSelf: "flex-end" }}
+            onClick={() => {
+              setCountry("ALL");
+              setMonthNum("ALL");
+              setRoyaltyYear("ALL");
+              setSearchQuery("");
+            }}
+          >
+            Reset
+          </button>
+        </div>
+
+        {/* Clickable Country Chips showing available markets */}
+        {availableCountries.length > 0 && (
+          <div className="chip-wrap" style={{ width: "100%", marginTop: 10 }}>
+            <button
+              type="button"
+              className={`type-pill ${country === "ALL" ? "active-chip" : "neutral"}`}
+              style={{ cursor: "pointer", border: "none" }}
+              onClick={() => handleCountryChange("ALL")}
+            >
+              All Countries ({availableCountries.length})
+            </button>
+            {availableCountries.map((c) => {
+              const region = getCountryDisplayName(c);
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  className={`type-pill ${country === c ? "active-chip" : "neutral"}`}
+                  style={{ cursor: "pointer", border: "none" }}
+                  onClick={() => handleCountryChange(c)}
+                >
+                  {region && region !== c ? `${region} (${c})` : c}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Country Filters */}
-      <div className="filter-bar">
-        <div className="filter-title">
-          <SlidersHorizontal size={15} />
-          <span>Country Filters</span>
-        </div>
-
-        <div className="filter-search">
-          <Search size={14} />
-          <input
-            aria-label="Search country or song"
-            placeholder="Search country name or code..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-
-        <select
-          aria-label="Filter by Country"
-          value={country}
-          onChange={(e) => setCountry(e.target.value)}
-        >
-          <option value="ALL">All Countries ({(filterOptions?.countries || []).length})</option>
-          {(filterOptions?.countries || []).map((c) => {
-            const region = getCountryDisplayName(c);
-            return (
-              <option key={c} value={c}>
-                {region && region !== c ? `${region} (${c})` : c}
-              </option>
-            );
+      {/* 3 Simple Result Summary Cards for Selection */}
+      <div className="user-stats-grid-3">
+        <SimpleStatCard
+          title={`Royalty — ${selectionLabel}`}
+          value={formatScaledDecimal(analytics?.totalRoyaltyScaled || 0n, {
+            minDecimals: 2,
+            maxDecimals: 4,
           })}
-        </select>
-
-        <select
-          aria-label="Filter by Song"
-          value={song}
-          onChange={(e) => setSong(e.target.value)}
-        >
-          <option value="ALL">All Songs ({(filterOptions?.songs || []).length})</option>
-          {(filterOptions?.songs || []).map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          className="reset-btn"
-          onClick={() => {
-            setCountry("ALL");
-            setSong("ALL");
-            setSearchQuery("");
-          }}
-        >
-          Reset
-        </button>
+          icon={TrendingUp}
+          variant="pink"
+          subtitle={`${formatCount(analytics?.recordCount || 0)} matching records`}
+        />
+        <SimpleStatCard
+          title={`Streams — ${selectionLabel}`}
+          value={formatCount(analytics?.totalStreams || 0)}
+          icon={Music2}
+          variant="orange"
+          subtitle="Total streams for current selection"
+        />
+        <SimpleStatCard
+          title={country === "ALL" ? "Countries Reached" : "Songs in Selection"}
+          value={formatCount(country === "ALL" ? byCountry.length : byTrack.length)}
+          icon={Globe2}
+          variant="blue"
+          subtitle={
+            country === "ALL"
+              ? topByRoyalty
+                ? `Top market: ${topByRoyalty.name || topByRoyalty.code} (${topByRoyalty.sharePct.toFixed(1)}%)`
+                : "Markets in your account"
+              : `${byCountry[0] ? `${byCountry[0].name || byCountry[0].code}` : selectedCountryName} track count`
+          }
+        />
       </div>
 
       {errorMsg && <div className="warning-banner">{errorMsg}</div>}
 
-      {/* Country Comparison Chart (Royalty vs Streams) */}
+      {/* Simple Selection Chart */}
       <section className="panel chart-panel">
         <div className="tkd-panel-head">
           <div className="tkd-head-left">
@@ -470,8 +616,20 @@ export function CountriesPage({ filterOptions }) {
               <Globe2 size={21} />
             </div>
             <div className="tkd-head-titles">
-              <h2>Country Comparison: Royalties &amp; Streams (Top 12)</h2>
-              <p>Compare royalty earnings against stream volume across countries.</p>
+              <h2>
+                {chartMode === "monthly"
+                  ? `Monthly Performance in ${selectionLabel}`
+                  : chartMode === "songs"
+                  ? `Top Songs in ${selectionLabel}`
+                  : "Country Comparison: Royalties & Streams (Top 12)"}
+              </h2>
+              <p>
+                {chartMode === "monthly"
+                  ? "Royalty earnings and stream count across months matching your selection."
+                  : chartMode === "songs"
+                  ? "Top-performing tracks for your selected country, month, and year."
+                  : "Compare royalty earnings against stream volume across your available countries."}
+              </p>
             </div>
           </div>
           <div className="dot-legend">
@@ -494,6 +652,7 @@ export function CountriesPage({ filterOptions }) {
                 dataKey="name"
                 axisLine={false}
                 tickLine={false}
+                minTickGap={12}
                 tick={{ fill: "#344767", fontSize: 11.5 }}
               />
               <YAxis yAxisId="r" axisLine={false} tickLine={false} tick={{ fill: "#7b809a", fontSize: 10.5 }} />
@@ -531,9 +690,53 @@ export function CountriesPage({ filterOptions }) {
         )}
       </section>
 
+      {/* Song-wise Breakdown for Selected Country -> Month -> Year */}
+      <BreakdownTable
+        title={`Song-wise Breakdown — ${selectionLabel}`}
+        subtitle="Songs earning streams and royalties for the selected country, month, and year."
+        rows={byTrack}
+        getRowKey={(r) => `${r.isrc}-${r.song}`}
+        searchPlaceholder="Search song or artist..."
+        pageSizeDefault={15}
+        columns={[
+          {
+            key: "song",
+            label: "Song",
+            sortType: "string",
+            render: (r) => (
+              <div>
+                <b>{r.song}</b>
+                <div className="sub-text">{r.artists}</div>
+              </div>
+            ),
+          },
+          { key: "album", label: "Album", sortType: "string" },
+          {
+            key: "streams",
+            label: "Streams",
+            sortType: "number",
+            render: (r) => formatCount(r.streams),
+          },
+          {
+            key: "royaltyScaled",
+            label: "Royalty Amount",
+            sortType: "bigint",
+            render: (r) => (
+              <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
+            ),
+          },
+          {
+            key: "sharePct",
+            label: "Share %",
+            sortType: "number",
+            render: (r) => `${r.sharePct.toFixed(1)}%`,
+          },
+        ]}
+      />
+
       <BreakdownTable
         title="Country-wise Streams & Royalties"
-        subtitle="Full territory breakdown matching your filters."
+        subtitle="Click any country row or pill above to drill down by Month and Year."
         rows={byCountry}
         getRowKey={(r) => r.code}
         searchPlaceholder="Search country..."

@@ -18,15 +18,17 @@ const DEFAULT_DEMO_PASSWORDS = {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function resolveCsvPath(customPath) {
+function resolveCsvPath(customPath, defaultFileName = "Metadata-Format.csv") {
   const candidates = [
     customPath,
-    path.resolve(__dirname, "..", "fixtures", "Metadata-Format.csv"),
-    path.resolve(__dirname, "..", "public", "Metadata-Format.csv"),
-    path.resolve(__dirname, "..", "dist", "Metadata-Format.csv"),
-    path.resolve(process.cwd(), "fixtures", "Metadata-Format.csv"),
-    path.resolve(process.cwd(), "public", "Metadata-Format.csv"),
-    path.resolve(process.cwd(), "dist", "Metadata-Format.csv"),
+    path.resolve(__dirname, "..", "fixtures", defaultFileName),
+    path.resolve(__dirname, "..", "public", defaultFileName),
+    path.resolve(__dirname, "..", "dist", defaultFileName),
+    path.resolve(__dirname, "..", defaultFileName),
+    path.resolve(process.cwd(), "fixtures", defaultFileName),
+    path.resolve(process.cwd(), "public", defaultFileName),
+    path.resolve(process.cwd(), "dist", defaultFileName),
+    path.resolve(process.cwd(), defaultFileName),
   ].filter(Boolean);
 
   for (const p of candidates) {
@@ -55,6 +57,63 @@ function getDefaultSessionSecret(isVercelEphemeral) {
       .digest("hex");
   }
   return crypto.randomBytes(32).toString("hex");
+}
+
+function createSyntheticUsers(now = new Date().toISOString()) {
+  const syntheticSpecs = [
+    {
+      id: "usr-synth-101",
+      email: "synth1@tkd.test",
+      mobile: "+910000000101",
+      displayName: "Synthetic User — Aarav Mehta",
+      mappedUserIds: ["SYN-USR-101"],
+    },
+    {
+      id: "usr-synth-102",
+      email: "synth2@tkd.test",
+      mobile: "+910000000102",
+      displayName: "Synthetic User — Diya Kapoor",
+      mappedUserIds: ["SYN-USR-102"],
+    },
+    {
+      id: "usr-synth-103",
+      email: "synth3@tkd.test",
+      mobile: "+910000000103",
+      displayName: "Synthetic User — Rohan Verma",
+      mappedUserIds: ["SYN-USR-103"],
+    },
+    {
+      id: "usr-synth-104",
+      email: "synth4@tkd.test",
+      mobile: "+910000000104",
+      displayName: "Synthetic User — Kavya Nair",
+      mappedUserIds: ["SYN-USR-104"],
+    },
+    {
+      id: "usr-synth-105",
+      email: "synth5@tkd.test",
+      mobile: "+910000000105",
+      displayName: "Synthetic User — Vikram Singh",
+      mappedUserIds: ["SYN-USR-105"],
+    },
+  ];
+  const pwHash = hashPassword(DEFAULT_DEMO_PASSWORDS.user);
+  return syntheticSpecs.map((spec) => ({
+    id: spec.id,
+    email: spec.email,
+    mobile: spec.mobile,
+    displayName: spec.displayName,
+    role: "USER",
+    status: "ACTIVE",
+    accountType: "SYNTHETIC_TEST_ACCOUNT",
+    isDevAccount: true,
+    isSyntheticTestAccount: true,
+    mappedUserIds: spec.mappedUserIds,
+    notes: `SYNTHETIC TEST USER (non-production) mapped strictly by User ID ${spec.mappedUserIds[0]}, never by Label.`,
+    passwordHash: pwHash,
+    createdAt: now,
+    updatedAt: now,
+  }));
 }
 
 function createSeedUsers() {
@@ -105,6 +164,7 @@ function createSeedUsers() {
       createdAt: now,
       updatedAt: now,
     },
+    ...createSyntheticUsers(now),
     {
       id: "usr-dev-pending",
       email: "pending@tkd.dev",
@@ -121,6 +181,19 @@ function createSeedUsers() {
       updatedAt: now,
     },
   ];
+}
+
+function ensureSyntheticUsersPresent(users) {
+  let added = false;
+  const existingIds = new Set(users.map((u) => u.id));
+  const existingEmails = new Set(users.map((u) => u.email.toLowerCase()));
+  for (const synth of createSyntheticUsers()) {
+    if (!existingIds.has(synth.id) && !existingEmails.has(synth.email.toLowerCase())) {
+      users.push(synth);
+      added = true;
+    }
+  }
+  return added;
 }
 
 export async function createRoyaltyStore({
@@ -194,6 +267,53 @@ export async function createRoyaltyStore({
     };
   }
 
+  async function parseSyntheticCsvRecords() {
+    let rawCsv = "";
+    const resolvedPath = resolveCsvPath(null, "TKD_Synthetic_Test_Metadata.csv");
+    if (resolvedPath) {
+      rawCsv = fs.readFileSync(resolvedPath, "utf8");
+    } else if (requestOrigin) {
+      const resp = await fetch(`${requestOrigin}/TKD_Synthetic_Test_Metadata.csv`);
+      if (!resp.ok) {
+        throw new Error(
+          `Unable to fetch TKD_Synthetic_Test_Metadata.csv from ${requestOrigin} (${resp.status})`
+        );
+      }
+      rawCsv = await resp.text();
+    } else {
+      throw new Error(
+        "Synthetic CSV TKD_Synthetic_Test_Metadata.csv not found in fixtures/, public/, or dist/."
+      );
+    }
+
+    const parsed = await parseAndValidateFile(
+      {
+        name: "TKD_Synthetic_Test_Metadata.csv",
+        text: async () => rawCsv,
+      },
+      [],
+      "replace"
+    );
+    return {
+      records: parsed.validRecords,
+      datasetMeta: {
+        sourceType: "synthetic-test",
+        dataClassification: "synthetic",
+        isDemo: true,
+        isSynthetic: true,
+        label: "Synthetic Test Dataset (TKD_Synthetic_Test_Metadata.csv — SYNTHETIC TEST DATA)",
+        fileName: "TKD_Synthetic_Test_Metadata.csv",
+        importedAt: new Date().toISOString(),
+        summary: {
+          totalRecords: parsed.totalRecords,
+          validCount: parsed.validCount,
+          invalidCount: parsed.invalidCount,
+          duplicateCount: parsed.duplicateCount,
+        },
+      },
+    };
+  }
+
   let state;
   let needsAuthPersist = false;
   if (pgDriver) {
@@ -237,6 +357,13 @@ export async function createRoyaltyStore({
   }
 
   let datasetNeedsSeedPersist = false;
+
+  // Ensure non-production test environments include the 5 synthetic user identities non-destructively
+  if (state.datasetMeta?.dataClassification !== "production") {
+    if (ensureSyntheticUsersPresent(state.users)) {
+      needsAuthPersist = true;
+    }
+  }
 
   // Restore all 8,460 demo records automatically if no active dataset is loaded
   if (state.records.length === 0) {
@@ -374,6 +501,8 @@ export async function createRoyaltyStore({
     getState: () => state,
     persist,
     parseDemoCsvRecords,
+    parseSyntheticCsvRecords,
+    ensureSyntheticUsersPresent: () => ensureSyntheticUsersPresent(state.users),
     addAuditLog,
     getAuthorizedRows,
     computeUserIdMappingSummary,

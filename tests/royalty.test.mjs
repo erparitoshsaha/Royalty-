@@ -768,7 +768,7 @@ test("handles Vercel rewrite query (__apiPath) and pre-parsed req.body payloads 
     });
     assert.equal(sess.status, 200);
     assert.equal(sess.json.storageMode, "vercel-ephemeral");
-    assert.equal(sess.json.devAccounts.length, 4);
+    assert.equal(sess.json.devAccounts.length, 9);
     assert.equal(sess.json.datasetMeta.summary.validCount, 8460);
 
     // Pre-parsed req.body object works on Vercel @vercel/node POST login
@@ -1182,6 +1182,455 @@ test("platform analytics handle empty demo DSP columns honestly and populate sco
       platformSheetRows.map((r) => r.Platform),
       ["Spotify", "Apple Music"]
     );
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("verifies 3-year (2024-2026) and full 12-month (2026-01..2026-12) Monthly and Yearly analytics calculations accurately", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-3yr-12mo-"));
+  const srv = createStandaloneServer({
+    storeFilePath: path.join(tmpDir, "3yr-store.json"),
+    csvFixturePath: REF_CSV_PATH,
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function apiReq(reqPath, { method = "GET", cookie = "", body } = {}) {
+    const res = await fetch(`${baseUrl}${reqPath}`, {
+      method,
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    const nextCookie = setCookie ? setCookie.split(";")[0] : cookie;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json, text, cookie: nextCookie };
+  }
+
+  // Build exact 90-row 3-year CSV (2024: 6mo, 2025: 8mo, 2026: all 12mo, plus foreign user rows)
+  const countries = ["IN", "US", "GB", "AE", "CA"];
+  const tracks = [
+    { upc: "8910000000101", isrc: "INHR24001", song: "Monsoon Echo", artist: "Aarav Rao", album: "Monsoon Tales", pt: "A", dsp: "Spotify", dspId: "DSP-SPOT-01" },
+    { upc: "8910000000102", isrc: "INHR24002", song: "Midnight Drive", artist: "Meera Sen", album: "Night Signals", pt: "P", dsp: "Apple Music", dspId: "DSP-APPL-01" },
+    { upc: "8910000000103", isrc: "INHR25003", song: "Skyline Dreams", artist: "Aarav Rao", album: "Horizons", pt: "DUO", dsp: "YouTube Music", dspId: "DSP-YT-01" },
+    { upc: "8910000000104", isrc: "INHR26004", song: "Ocean Pulse", artist: "Kabir Verma", album: "Deep Blue", pt: "FAM6", dsp: "Spotify", dspId: "DSP-SPOT-02" },
+  ];
+  const lines = [METADATA_HEADERS.join(",")];
+  const expectedHrByYear = {
+    "2024": { streams: 0, royaltyScaled: 0n, count: 0 },
+    "2025": { streams: 0, royaltyScaled: 0n, count: 0 },
+    "2026": { streams: 0, royaltyScaled: 0n, count: 0 },
+  };
+  const expectedHrByMonth = new Map();
+
+  function addRow(country, track, stream, royalty, releaseDate, royaltyMonth, userId = "HR Music", label = "HR Music", user = "True Knock Industries Pvt. Ltd.") {
+    lines.push([
+      country, label, user, userId, track.pt, track.upc, track.isrc,
+      track.song, track.artist, "TKD Composer", track.album, "TKD Producer",
+      String(stream), royalty, "", "", "", releaseDate, royaltyMonth, track.dsp, track.dspId,
+    ].join(","));
+    if (userId === "HR Music") {
+      const yr = royaltyMonth.slice(0, 4);
+      const rScaled = parseDecimalToScaled(royalty).scaled;
+      expectedHrByYear[yr].streams += stream;
+      expectedHrByYear[yr].royaltyScaled += rScaled;
+      expectedHrByYear[yr].count += 1;
+      const prevMo = expectedHrByMonth.get(royaltyMonth) || { streams: 0, royaltyScaled: 0n, count: 0 };
+      prevMo.streams += stream;
+      prevMo.royaltyScaled += rScaled;
+      prevMo.count += 1;
+      expectedHrByMonth.set(royaltyMonth, prevMo);
+    }
+  }
+
+  ["2024-02", "2024-04", "2024-06", "2024-08", "2024-10", "2024-12"].forEach((mo, idx) => {
+    addRow(countries[idx % 3], tracks[0], 100 + idx * 20, `${(10 + idx * 2).toFixed(2)}`, "2024-01-15", mo);
+    addRow(countries[(idx + 1) % 3], tracks[1], 50 + idx * 10, `${(5.5 + idx).toFixed(2)}`, "2024-01-15", mo);
+    addRow("DE", tracks[0], 5000, "999.00", "2024-01-15", mo, "True Knock Digital", "TKD Label", "TKD Co");
+  });
+
+  ["2025-01", "2025-03", "2025-05", "2025-07", "2025-08", "2025-10", "2025-11", "2025-12"].forEach((mo, idx) => {
+    addRow(countries[idx % 4], tracks[1], 180 + idx * 25, `${(18.25 + idx * 2.5).toFixed(4)}`, "2025-01-10", mo);
+    addRow(countries[(idx + 2) % 4], tracks[2], 120 + idx * 15, `${(12.125 + idx * 1.25).toFixed(4)}`, "2025-02-01", mo);
+    addRow("DE", tracks[2], 6000, "888.00", "2025-02-01", mo, "True Knock Digital", "TKD Label", "TKD Co");
+  });
+
+  for (let m = 1; m <= 12; m++) {
+    const mo = `2026-${String(m).padStart(2, "0")}`;
+    const mult = m === 6 || m === 12 ? 2 : 1;
+    addRow("IN", tracks[3], (200 + m * 30) * mult, `${((25.1234 + m * 3.1) * mult).toFixed(4)}`, "2026-01-01", mo);
+    addRow("US", tracks[2], (150 + m * 20) * mult, `${((19.5 + m * 2.25) * mult).toFixed(4)}`, "2025-06-15", mo);
+    addRow(countries[(m + 1) % 5], tracks[0], 90 + m * 10, `${(9.05 + m * 0.75).toFixed(4)}`, "2024-01-15", mo);
+    addRow("FR", tracks[3], 9000, "777.00", "2026-01-01", mo, "True Knock Digital", "TKD Label", "TKD Co");
+  }
+
+  try {
+    const adminLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    const adminCookie = adminLogin.cookie;
+    const user1Login = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "user1@tkd.dev", password: "UserDemo#2026" },
+    });
+    const user1Cookie = user1Login.cookie;
+
+    const impRes = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "tkd_3yr_12mo_test.csv",
+        csvText: lines.join("\n"),
+        importMode: "replace",
+        dataClassification: "demo",
+      },
+    });
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.json.totalRecords, 90);
+
+    // 1. Overview & global user scoping check (64 HR Music rows only)
+    const userSummary = await apiReq("/api/royalty/summary", { cookie: user1Cookie });
+    assert.equal(userSummary.status, 200);
+    assert.equal(userSummary.json.authorizedCount, 64);
+    assert.equal(userSummary.json.analytics.currentReportingPeriod, "December 2026");
+
+    // 2. Verify all 3 years (2024, 2025, 2026) and Yearly comparisons
+    const y2024Res = await apiReq("/api/royalty/period-analytics?mode=yearly&year=2024", { cookie: user1Cookie });
+    assert.equal(y2024Res.status, 200);
+    assert.deepEqual(y2024Res.json.availableYears, ["2024", "2025", "2026"]);
+    assert.equal(y2024Res.json.availableMonths.length, 26);
+    assert.equal(y2024Res.json.yearly.comparison, null);
+    assert.equal(y2024Res.json.yearly.analytics.recordCount, expectedHrByYear["2024"].count);
+    assert.equal(y2024Res.json.yearly.analytics.totalStreams, expectedHrByYear["2024"].streams);
+    assert.equal(
+      y2024Res.json.yearly.analytics.totalRoyaltyScaled,
+      expectedHrByYear["2024"].royaltyScaled.toString()
+    );
+    assert.equal(y2024Res.json.yearly.calendarMonths[0].count, 0); // Jan 2024 empty
+    assert.equal(y2024Res.json.yearly.calendarMonths[1].count, 2); // Feb 2024 populated
+
+    const y2025Res = await apiReq("/api/royalty/period-analytics?mode=yearly&year=2025", { cookie: user1Cookie });
+    assert.equal(y2025Res.status, 200);
+    assert.equal(y2025Res.json.yearly.comparison.previousYear, "2024");
+    assert.equal(y2025Res.json.yearly.analytics.totalStreams, expectedHrByYear["2025"].streams);
+    assert.equal(
+      y2025Res.json.yearly.comparison.royaltyDiffScaled,
+      (expectedHrByYear["2025"].royaltyScaled - expectedHrByYear["2024"].royaltyScaled).toString()
+    );
+
+    const y2026Res = await apiReq("/api/royalty/period-analytics?mode=yearly&year=2026", { cookie: user1Cookie });
+    assert.equal(y2026Res.status, 200);
+    assert.equal(y2026Res.json.yearly.selectedYear, "2026");
+    assert.equal(y2026Res.json.yearly.comparison.previousYear, "2025");
+    assert.equal(y2026Res.json.yearly.analytics.recordCount, 36);
+    assert.equal(y2026Res.json.yearly.analytics.totalStreams, expectedHrByYear["2026"].streams);
+    assert.equal(
+      y2026Res.json.yearly.analytics.totalRoyaltyScaled,
+      expectedHrByYear["2026"].royaltyScaled.toString()
+    );
+    // All 12 calendar months of 2026 populated
+    assert.equal(y2026Res.json.yearly.calendarMonths.length, 12);
+    for (let idx = 0; idx < 12; idx++) {
+      const moKey = `2026-${String(idx + 1).padStart(2, "0")}`;
+      const cal = y2026Res.json.yearly.calendarMonths[idx];
+      assert.equal(cal.periodKey, moKey);
+      assert.equal(cal.count, 3);
+      assert.equal(cal.streams, expectedHrByMonth.get(moKey).streams);
+      assert.equal(cal.royaltyScaled, expectedHrByMonth.get(moKey).royaltyScaled.toString());
+    }
+
+    // 3. Verify cross-year Monthly comparison (Jan 2026 compares vs Dec 2025 even when filtered to year 2026)
+    const jan2026Res = await apiReq(
+      "/api/royalty/period-analytics?mode=monthly&monthYear=2026&period=2026-01",
+      { cookie: user1Cookie }
+    );
+    assert.equal(jan2026Res.status, 200);
+    assert.equal(jan2026Res.json.monthly.trend.length, 12);
+    assert.equal(jan2026Res.json.monthly.comparison.previousPeriodKey, "2025-12");
+    assert.equal(jan2026Res.json.monthly.comparison.previousLabel, "December 2025");
+    assert.equal(
+      jan2026Res.json.monthly.analytics.totalRoyaltyScaled,
+      expectedHrByMonth.get("2026-01").royaltyScaled.toString()
+    );
+
+    // 4. Verify ALL 12 months in 2026 individually return accurate totals & MoM deltas
+    for (let m = 1; m <= 12; m++) {
+      const moKey = `2026-${String(m).padStart(2, "0")}`;
+      const prevKey = m === 1 ? "2025-12" : `2026-${String(m - 1).padStart(2, "0")}`;
+      const mRes = await apiReq(
+        `/api/royalty/period-analytics?mode=monthly&monthYear=ALL&period=${moKey}`,
+        { cookie: user1Cookie }
+      );
+      assert.equal(mRes.status, 200);
+      assert.equal(mRes.json.monthly.trend.length, 26);
+      assert.equal(mRes.json.monthly.selectedPeriod.periodKey, moKey);
+      assert.equal(mRes.json.monthly.analytics.totalStreams, expectedHrByMonth.get(moKey).streams);
+      assert.equal(
+        mRes.json.monthly.analytics.totalRoyaltyScaled,
+        expectedHrByMonth.get(moKey).royaltyScaled.toString()
+      );
+      assert.equal(mRes.json.monthly.comparison.previousPeriodKey, prevKey);
+    }
+
+    // 5. Verify Monthly & Yearly CSV exports exclude foreign user rows cleanly
+    const m06Csv = await apiReq("/api/royalty/export/csv?royaltyMonth=2026-06", { cookie: user1Cookie });
+    assert.equal(m06Csv.status, 200);
+    assert.equal(parseCsvText(m06Csv.text).length, 4); // Header + 3 HR Music rows
+    const y2026Csv = await apiReq("/api/royalty/export/csv?royaltyYear=2026", { cookie: user1Cookie });
+    assert.equal(y2026Csv.status, 200);
+    assert.equal(parseCsvText(y2026Csv.text).length, 37); // Header + 36 HR Music rows
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("enforces User-wise (not Label-wise) isolation, cascading Country->Month->Year and Platform->Country->Month->Year filters, and 3-source separation on TKD_Synthetic_Test_Metadata.csv", async () => {
+  const synthCsvPath = path.join(ROOT, "public", "TKD_Synthetic_Test_Metadata.csv");
+  assert.ok(fs.existsSync(synthCsvPath), "TKD_Synthetic_Test_Metadata.csv must exist in public/");
+  const synthCsvText = fs.readFileSync(synthCsvPath, "utf8");
+  const parsedFile = await parseAndValidateFile(
+    makeFileMock("TKD_Synthetic_Test_Metadata.csv", synthCsvText),
+    [],
+    "replace"
+  );
+  assert.equal(parsedFile.totalRecords, 2520);
+  assert.equal(parsedFile.validCount, 2520);
+  assert.equal(parsedFile.invalidCount, 0);
+  assert.equal(parsedFile.duplicateCount, 0);
+
+  const synthRows = parsedFile.validRecords;
+  const synth1Expected = synthRows.filter((r) => r.userId === "SYN-USR-101");
+  assert.equal(synth1Expected.length, 504);
+
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-synth-"));
+  const srv = createStandaloneServer({
+    storeFilePath: path.join(tmpDir, "synth-store.json"),
+    csvFixturePath: REF_CSV_PATH,
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function apiReq(reqPath, { method = "GET", cookie = "", body } = {}) {
+    const res = await fetch(`${baseUrl}${reqPath}`, {
+      method,
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    const nextCookie = setCookie ? setCookie.split(";")[0] : cookie;
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json, text, cookie: nextCookie };
+  }
+
+  try {
+    const adminLogin = await apiReq("/api/auth/login", {
+      method: "POST",
+      body: { identifier: "admin@tkd.dev", password: "AdminDemo#2026" },
+    });
+    const adminCookie = adminLogin.cookie;
+
+    // 1. Switch to Synthetic Test CSV via /api/admin/dataset/switch-source
+    const switchSynth = await apiReq("/api/admin/dataset/switch-source", {
+      method: "POST",
+      cookie: adminCookie,
+      body: { source: "synthetic" },
+    });
+    assert.equal(switchSynth.status, 200);
+    assert.equal(switchSynth.json.totalRecords, 2520);
+    assert.equal(switchSynth.json.datasetMeta.dataClassification, "synthetic");
+    assert.equal(switchSynth.json.datasetMeta.sourceType, "synthetic-test");
+
+    // 2. Verify all 5 synthetic users exist in session devAccounts when synthetic dataset is active
+    const sessRes = await apiReq("/api/auth/session");
+    assert.equal(sessRes.status, 200);
+    assert.equal(sessRes.json.devSessionEnabled, true);
+    const synthEmails = sessRes.json.devAccounts
+      .filter((a) => a.isSyntheticTestAccount)
+      .map((a) => a.email)
+      .sort();
+    assert.deepEqual(synthEmails, [
+      "synth1@tkd.test",
+      "synth2@tkd.test",
+      "synth3@tkd.test",
+      "synth4@tkd.test",
+      "synth5@tkd.test",
+    ]);
+
+    // 3. Sign in as synth1@tkd.test (SYN-USR-101) & synth2@tkd.test (SYN-USR-102)
+    const s1Cookie = (
+      await apiReq("/api/auth/login", {
+        method: "POST",
+        body: { identifier: "synth1@tkd.test", password: "UserDemo#2026" },
+      })
+    ).cookie;
+    const s2Cookie = (
+      await apiReq("/api/auth/login", {
+        method: "POST",
+        body: { identifier: "synth2@tkd.test", password: "UserDemo#2026" },
+      })
+    ).cookie;
+
+    // Verify User-wise != Label-wise: both synth1 and synth2 have records under "SYN Label Horizon",
+    // yet querying synth1 scoped by label="SYN Label Horizon" MUST ONLY return SYN-USR-101 rows
+    const expectedS1Horizon = synth1Expected.filter((r) => r.label === "SYN Label Horizon");
+    const s1HorizonRes = await apiReq(
+      "/api/royalty/summary?label=SYN%20Label%20Horizon",
+      { cookie: s1Cookie }
+    );
+    assert.equal(s1HorizonRes.status, 200);
+    assert.equal(s1HorizonRes.json.matchedCount, expectedS1Horizon.length);
+    assert.deepEqual(s1HorizonRes.json.filterOptions.userIds, ["SYN-USR-101"]);
+
+    // Verify cross-user rejection
+    assert.equal(
+      (await apiReq("/api/royalty/summary?userId=SYN-USR-102", { cookie: s1Cookie })).status,
+      403
+    );
+    assert.equal(
+      (await apiReq("/api/royalty/summary?userId=SYN-USR-101", { cookie: s2Cookie })).status,
+      403
+    );
+
+    // Verify exact total streams and royalty against independent CSV math for SYN-USR-101
+    const s1AnalyticsExpected = computeAnalytics(synth1Expected);
+    const s1FullRes = await apiReq("/api/royalty/summary", { cookie: s1Cookie });
+    assert.equal(s1FullRes.status, 200);
+    assert.equal(s1FullRes.json.authorizedCount, 504);
+    assert.equal(s1FullRes.json.analytics.totalStreams, s1AnalyticsExpected.totalStreams);
+    assert.equal(
+      s1FullRes.json.analytics.totalRoyaltyScaled,
+      s1AnalyticsExpected.totalRoyaltyScaled.toString()
+    );
+    assert.equal(s1FullRes.json.filterOptions.countries.length, 10);
+    assert.equal(s1FullRes.json.filterOptions.platforms.length, 7);
+    assert.deepEqual(s1FullRes.json.filterOptions.years, ["2024", "2025", "2026"]);
+
+    // 4. Verify Country -> Month -> Year cascading options & exact totals
+    // JP is active only in 2026 months Mar-Dec (monthNums 3..12, year 2026)
+    const jpCascaded = await apiReq("/api/royalty/summary?country=JP", { cookie: s1Cookie });
+    assert.equal(jpCascaded.status, 200);
+    assert.deepEqual(jpCascaded.json.scopedOptions.countryYears, ["2026"]);
+    assert.deepEqual(
+      jpCascaded.json.scopedOptions.countryMonths.map((m) => m.monthNum),
+      [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    );
+
+    const expectedInJun2026 = synth1Expected.filter(
+      (r) => r.country === "IN" && r.royaltyMonth === "2026-06"
+    );
+    const inJun2026Res = await apiReq(
+      "/api/royalty/summary?country=IN&monthNum=6&royaltyYear=2026",
+      { cookie: s1Cookie }
+    );
+    assert.equal(inJun2026Res.status, 200);
+    assert.equal(inJun2026Res.json.matchedCount, expectedInJun2026.length);
+    const inJun2026ExpectedAnalytics = computeAnalytics(expectedInJun2026);
+    assert.equal(inJun2026Res.json.analytics.totalStreams, inJun2026ExpectedAnalytics.totalStreams);
+    assert.equal(
+      inJun2026Res.json.analytics.totalRoyaltyScaled,
+      inJun2026ExpectedAnalytics.totalRoyaltyScaled.toString()
+    );
+
+    // 5. Verify Platform -> Country -> Month -> Year cascading options & exact totals
+    // Wynk Music is active only in 2025-2026
+    const wynkCascaded = await apiReq("/api/royalty/summary?dspPlatform=Wynk%20Music", {
+      cookie: s1Cookie,
+    });
+    assert.equal(wynkCascaded.status, 200);
+    assert.deepEqual(wynkCascaded.json.scopedOptions.platformYears, ["2025", "2026"]);
+
+    const expectedSpotUsDec2026 = synth1Expected.filter(
+      (r) =>
+        r.dspPlatform === "Spotify" &&
+        r.country === "US" &&
+        r.royaltyMonth === "2026-12"
+    );
+    const spotUsDec2026Res = await apiReq(
+      "/api/royalty/summary?dspPlatform=Spotify&country=US&monthNum=12&royaltyYear=2026",
+      { cookie: s1Cookie }
+    );
+    assert.equal(spotUsDec2026Res.status, 200);
+    assert.equal(spotUsDec2026Res.json.matchedCount, expectedSpotUsDec2026.length);
+    const spotUsDecAnalytics = computeAnalytics(expectedSpotUsDec2026);
+    assert.equal(
+      spotUsDec2026Res.json.analytics.totalRoyaltyScaled,
+      spotUsDecAnalytics.totalRoyaltyScaled.toString()
+    );
+
+    // 6. Verify Yearly & Monthly reports include 12 calendar months, YoY & MoM comparisons, and platform breakdowns
+    const yearly2026 = await apiReq("/api/royalty/period-analytics?mode=yearly&year=2026", {
+      cookie: s1Cookie,
+    });
+    assert.equal(yearly2026.status, 200);
+    assert.equal(yearly2026.json.yearly.calendarMonths.length, 12);
+    assert.ok(yearly2026.json.yearly.calendarMonths.every((m) => m.streams > 0));
+    assert.equal(yearly2026.json.yearly.comparison.previousYear, "2025");
+    assert.equal(yearly2026.json.yearly.analytics.byDsp.length, 7);
+    assert.equal(yearly2026.json.yearly.analytics.byCountry.length, 10);
+
+    // 7. Verify production dataset protection (switch-source blocked with 409 when production active without explicit confirm)
+    const prodCsv = [
+      METADATA_HEADERS.join(","),
+      "IN,Real Label,Real User Co,REAL-USR-01,A,8900000000001,INREAL001,Real Song,Real Artist,Comp,Real Album,Prod,100,10.00,Hindi,Pop,Up,2026-01-01,2026-01,Spotify,DSP-REAL-1",
+    ].join("\n");
+    const prodImport = await apiReq("/api/admin/dataset/import", {
+      method: "POST",
+      cookie: adminCookie,
+      body: {
+        fileName: "prod-release.csv",
+        csvText: prodCsv,
+        importMode: "replace",
+        dataClassification: "production",
+      },
+    });
+    assert.equal(prodImport.status, 200);
+
+    // Quick dev accounts must disable automatically in production mode
+    const prodSess = await apiReq("/api/auth/session");
+    assert.equal(prodSess.json.devSessionEnabled, false);
+    assert.equal(prodSess.json.devAccounts.length, 0);
+
+    // Switching silently to synthetic while production is active MUST fail with 409
+    const blockedSwitch = await apiReq("/api/admin/dataset/switch-source", {
+      method: "POST",
+      cookie: adminCookie,
+      body: { source: "synthetic" },
+    });
+    assert.equal(blockedSwitch.status, 409);
+
+    // Restoring original Demo CSV works cleanly with explicit confirmation
+    const explicitRestore = await apiReq("/api/admin/dataset/switch-source", {
+      method: "POST",
+      cookie: adminCookie,
+      body: { source: "demo", confirmReplaceProduction: true },
+    });
+    assert.equal(explicitRestore.status, 200);
+    assert.equal(explicitRestore.json.totalRecords, 8460);
+    assert.equal(explicitRestore.json.datasetMeta.dataClassification, "demo");
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
