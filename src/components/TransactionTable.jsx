@@ -20,6 +20,7 @@ import {
   formatCount,
   formatScaledDecimal,
 } from "../utils/decimal";
+import { formatCommaSeparatedNames } from "../utils/analytics";
 import { sortTransactions } from "../utils/filters";
 
 const DEFAULT_KEYS = [
@@ -166,6 +167,10 @@ export default function TransactionTable({
     if (col.key === "song" || col.key === "label") {
       const val = row[col.key];
       return val ? <b>{val}</b> : <span className="muted-dash">N/A</span>;
+    }
+    if (col.key === "artists" || col.key === "composer" || col.key === "producer") {
+      const val = row[col.key];
+      return val ? formatCommaSeparatedNames(val) : <span className="muted-dash">N/A</span>;
     }
     const val = row[col.key];
     return val ? String(val) : <span className="muted-dash">N/A</span>;
@@ -392,7 +397,9 @@ export default function TransactionTable({
                         </span>
                       ) : (
                         <span className={col.type === "identifier" ? "mono-text" : ""}>
-                          {rawVal}
+                          {col.key === "artists" || col.key === "composer" || col.key === "producer"
+                            ? formatCommaSeparatedNames(rawVal)
+                            : rawVal}
                         </span>
                       )}
                     </div>

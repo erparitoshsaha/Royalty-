@@ -1,4 +1,5 @@
 import { getCountryDisplayName } from "../schema/metadataSchema.js";
+import { formatCommaSeparatedNames, splitMultiNames } from "./analytics.js";
 import { compareScaled } from "./decimal.js";
 import {
   getPeriodOptions,
@@ -152,7 +153,17 @@ export function filterTransactions(records, filters = {}) {
     if (userId && userId !== "ALL" && r.userId !== userId) return false;
     if (productType && productType !== "ALL" && r.productType !== productType) return false;
     if (song && song !== "ALL" && r.song !== song) return false;
-    if (artist && artist !== "ALL" && r.artists !== artist) return false;
+    if (artist && artist !== "ALL") {
+      const formattedArtist = formatCommaSeparatedNames(r.artists);
+      const individualArtists = splitMultiNames(r.artists);
+      if (
+        r.artists !== artist &&
+        formattedArtist !== artist &&
+        !individualArtists.includes(artist)
+      ) {
+        return false;
+      }
+    }
     if (isrc && isrc !== "ALL" && r.isrc !== isrc) return false;
     if (album && album !== "ALL" && String(r.album || "").trim() !== album) return false;
     if (
@@ -178,9 +189,12 @@ export function filterTransactions(records, filters = {}) {
         r.isrc,
         r.song,
         r.artists,
+        formatCommaSeparatedNames(r.artists),
         r.composer,
+        formatCommaSeparatedNames(r.composer),
         r.album,
         r.producer,
+        formatCommaSeparatedNames(r.producer),
         r.royaltyMonth,
         r.dspPlatform,
         r.dspId,

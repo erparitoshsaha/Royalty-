@@ -22,6 +22,7 @@ import {
   previewDatasetOnServer,
 } from "../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../utils/decimal";
+import { formatCommaSeparatedNames } from "../utils/analytics";
 
 export default function ImportWorkflow({
   existingCount = 0,
@@ -624,7 +625,7 @@ export default function ImportWorkflow({
                       </td>
                       <td><span className="mono-text">{r.isrc}</span></td>
                       <td>{r.song}</td>
-                      <td>{r.artists}</td>
+                      <td>{formatCommaSeparatedNames(r.artists)}</td>
                       <td>{formatCount(r.stream)}</td>
                       <td>
                         <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 8 })}</b>

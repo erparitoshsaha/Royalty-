@@ -22,6 +22,7 @@ import {
 import BreakdownTable from "../BreakdownTable";
 import { fetchPeriodAnalytics } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
+import { formatCommaSeparatedNames } from "../../utils/analytics";
 import {
   ComparisonBadge,
   MissingPeriodState,
@@ -35,7 +36,7 @@ export function MonthlyReportsPage({
   onDownloadCsv,
   exportBusy,
 }) {
-  const [selectedYear, setSelectedYear] = useState("ALL");
+  const [selectedYear, setSelectedYear] = useState("");
   const [selectedPeriod, setSelectedPeriod] = useState("");
   const [periodData, setPeriodData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -49,11 +50,18 @@ export function MonthlyReportsPage({
       try {
         const res = await fetchPeriodAnalytics({
           mode: "monthly",
-          monthYear: selectedYear,
+          monthYear: selectedYear || "ALL",
           period: selectedPeriod,
         });
         if (!active) return;
         setPeriodData(res);
+        const defaultYr =
+          res.monthly?.selectedPeriod?.year ||
+          res.availableYears?.[res.availableYears.length - 1] ||
+          "";
+        if (!selectedYear && defaultYr) {
+          setSelectedYear(defaultYr);
+        }
         if (res.monthly?.selectedPeriod?.periodKey && !selectedPeriod) {
           setSelectedPeriod(res.monthly.selectedPeriod.periodKey);
         }
@@ -94,10 +102,15 @@ export function MonthlyReportsPage({
   }
 
   const { availableYears = [], availableMonths = [], monthly } = periodData;
+  const activeYear =
+    selectedYear ||
+    monthly.selectedPeriod?.year ||
+    availableYears[availableYears.length - 1] ||
+    "ALL";
   const activeMonthsList =
-    selectedYear === "ALL"
+    activeYear === "ALL"
       ? availableMonths
-      : availableMonths.filter((m) => m.year === selectedYear);
+      : availableMonths.filter((m) => m.year === activeYear);
   const monthOptions = activeMonthsList.length > 0 ? activeMonthsList : availableMonths;
   const activeKey = monthly.selectedPeriod?.periodKey || "";
   const activeLabel = monthly.selectedPeriod?.label || activeKey;
@@ -123,18 +136,21 @@ export function MonthlyReportsPage({
             <label htmlFor="monthly-year-select">Year</label>
             <select
               id="monthly-year-select"
-              value={selectedYear}
+              value={activeYear}
               onChange={(e) => {
                 setSelectedYear(e.target.value);
                 setSelectedPeriod("");
               }}
             >
-              <option value="ALL">All Years ({availableYears.length})</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
+              {availableYears.length > 0 ? (
+                availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))
+              ) : (
+                <option value="ALL">Reporting Periods</option>
+              )}
             </select>
           </div>
 
@@ -344,7 +360,7 @@ export function MonthlyReportsPage({
               render: (r) => (
                 <div>
                   <b>{r.song}</b>
-                  <div className="sub-text">{r.artists}</div>
+                  <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
                 </div>
               ),
             },
@@ -715,7 +731,7 @@ export function YearlyReportsPage({
             render: (r) => (
               <div>
                 <b>{r.song}</b>
-                <div className="sub-text">{r.artists}</div>
+                <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
               </div>
             ),
           },

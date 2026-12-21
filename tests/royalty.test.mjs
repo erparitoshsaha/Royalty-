@@ -19,7 +19,12 @@ import {
   parseAndValidateFile,
   exportRejectedRowsCsv,
 } from "../src/utils/importer.js";
-import { computeAnalytics, hydrateAnalytics } from "../src/utils/analytics.js";
+import {
+  computeAnalytics,
+  formatCommaSeparatedNames,
+  hydrateAnalytics,
+  splitMultiNames,
+} from "../src/utils/analytics.js";
 import {
   exportWorkbookXlsx,
   exportMetadataCsv,
@@ -1634,5 +1639,99 @@ test("enforces User-wise (not Label-wise) isolation, cascading Country->Month->Y
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("displays multiple artists in the same label and multi-artist rows comma-separated without merging names together", async () => {
+  // 1. Unit verification on single/multi/double-space separator patterns from Metadata-Format.csv
+  assert.equal(formatCommaSeparatedNames("Chang Vish  Mihika"), "Chang Vish, Mihika");
+  assert.equal(
+    formatCommaSeparatedNames("Mahendra Kapoor  Sapna Awasthi  Chorus  Vishaldeep"),
+    "Mahendra Kapoor, Sapna Awasthi, Chorus, Vishaldeep"
+  );
+  assert.equal(formatCommaSeparatedNames("Aarav Mehta,Diya Kapoor"), "Aarav Mehta, Diya Kapoor");
+  assert.equal(formatCommaSeparatedNames("S. P. Balasubrahmanyam"), "S. P. Balasubrahmanyam");
+  assert.deepEqual(splitMultiNames("Eric Stephen  Rohit  Maan"), [
+    "Eric Stephen",
+    "Rohit",
+    "Maan",
+  ]);
+
+  // 2. Demo CSV (Metadata-Format.csv): label "3300 Records" has multiple distinct artists ("God's Armour" + "Chang Vish  Mihika")
+  const rawDemo = fs.readFileSync(REF_CSV_PATH, "utf8");
+  const demoParsed = await parseAndValidateFile(
+    makeFileMock("Metadata-Format.csv", rawDemo),
+    [],
+    "replace"
+  );
+  const demoAnalytics = computeAnalytics(demoParsed.validRecords);
+  const label3300 = demoAnalytics.byLabel.find((l) => l.name === "3300 Records");
+  assert.ok(label3300);
+  assert.equal(label3300.uniqueArtists, 3);
+  assert.equal(label3300.artists, "God's Armour, Chang Vish, Mihika");
+
+  const dilKiBaatTrack = demoAnalytics.byTrack.find((t) => t.song === "Dil Ki Baat");
+  assert.ok(dilKiBaatTrack);
+  assert.equal(dilKiBaatTrack.artists, "Chang Vish, Mihika");
+
+  // 3. Dedicated custom multi-artist CSV: one Label spanning solo + collaborative artists across multiple rows & songs
+  const multiArtistCsv = [
+    METADATA_HEADERS.join(","),
+    "IN,Shared Horizon Label,Synth Co,SYN-USR-201,A,8910000000201,INMA001,Song One,Artist Alpha,Comp A,Shared Album,Prod A,100,10.00,Hindi,Pop,Up,2026-01-01,2026-06,Spotify,DSP-1",
+    'IN,Shared Horizon Label,Synth Co,SYN-USR-201,P,8910000000202,INMA002,Song Two,"Artist Beta,Artist Gamma",Comp B,Shared Album,Prod B,200,20.00,Hindi,Pop,Up,2026-01-02,2026-06,Apple Music,DSP-2',
+    "US,Shared Horizon Label,Synth Co,SYN-USR-201,A,8910000000203,INMA003,Song Three,Artist Delta  Artist Alpha,Comp C,Second Album,Prod C,300,30.00,English,Indie,Chill,2026-01-03,2026-06,YouTube Music,DSP-3",
+  ].join("\n");
+
+  const customParsed = await parseAndValidateFile(
+    makeFileMock("multi-artist-label.csv", multiArtistCsv),
+    [],
+    "replace"
+  );
+  assert.equal(customParsed.validCount, 3);
+  const customAnalytics = computeAnalytics(customParsed.validRecords);
+  assert.equal(customAnalytics.byLabel.length, 1);
+  assert.equal(customAnalytics.byLabel[0].name, "Shared Horizon Label");
+  assert.equal(customAnalytics.byLabel[0].uniqueArtists, 4);
+  assert.equal(
+    customAnalytics.byLabel[0].artists,
+    "Artist Alpha, Artist Beta, Artist Gamma, Artist Delta"
+  );
+  assert.equal(
+    customAnalytics.byAlbum[0].artists,
+    "Artist Alpha, Artist Beta, Artist Gamma"
+  );
+  const songTwo = customAnalytics.byTrack.find((t) => t.song === "Song Two");
+  assert.equal(songTwo.artists, "Artist Beta, Artist Gamma");
+  const songThree = customAnalytics.byTrack.find((t) => t.song === "Song Three");
+  assert.equal(songThree.artists, "Artist Delta, Artist Alpha");
+
+  // Filtering by an individual artist matches collaborative tracks cleanly
+  assert.equal(
+    filterTransactions(customParsed.validRecords, { artist: "Artist Gamma" }).length,
+    1
+  );
+  assert.equal(
+    filterTransactions(customParsed.validRecords, { artist: "Artist Alpha" }).length,
+    2
+  );
+  assert.equal(
+    filterTransactions(customParsed.validRecords, { q: "Artist Beta, Artist Gamma" }).length,
+    1
+  );
+
+  // 4. Updated TKD_Synthetic_Test_Metadata.csv has comma-separated multi-artists under every Label
+  const synthText = fs.readFileSync(
+    path.join(ROOT, "public", "TKD_Synthetic_Test_Metadata.csv"),
+    "utf8"
+  );
+  const synthParsed = await parseAndValidateFile(
+    makeFileMock("TKD_Synthetic_Test_Metadata.csv", synthText),
+    [],
+    "replace"
+  );
+  const synthAnalytics = computeAnalytics(synthParsed.validRecords);
+  for (const lbl of synthAnalytics.byLabel) {
+    assert.ok(lbl.uniqueArtists >= 7, `${lbl.name} should have >= 7 unique artists`);
+    assert.ok(lbl.artists.includes(", "), `${lbl.name} artists must be comma-separated`);
   }
 });

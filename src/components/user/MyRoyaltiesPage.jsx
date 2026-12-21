@@ -16,6 +16,7 @@ import {
 } from "../../schema/metadataSchema";
 import { fetchRoyaltyTransactions } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
+import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { parseReportingPeriod } from "../../utils/period";
 
 export default function MyRoyaltiesPage({
@@ -165,7 +166,7 @@ export default function MyRoyaltiesPage({
           <option value="ALL">All Artists ({(filterOptions?.artists || []).length})</option>
           {(filterOptions?.artists || []).map((a) => (
             <option key={a} value={a}>
-              {a}
+              {formatCommaSeparatedNames(a)}
             </option>
           ))}
         </select>
@@ -298,7 +299,7 @@ export default function MyRoyaltiesPage({
                     <td>
                       <b>{r.song}</b>
                     </td>
-                    <td>{r.artists}</td>
+                    <td>{formatCommaSeparatedNames(r.artists)}</td>
                     <td>{r.album || <span className="muted-dash">Not listed</span>}</td>
                     <td>
                       {region && region !== r.country ? (
@@ -406,7 +407,7 @@ export default function MyRoyaltiesPage({
               <div>
                 <div className="eyebrow">ROYALTY RECORD SUMMARY</div>
                 <h3>{inspectedRow.song}</h3>
-                <p>{inspectedRow.artists}</p>
+                <p>{formatCommaSeparatedNames(inspectedRow.artists)}</p>
               </div>
               <button
                 type="button"
@@ -425,7 +426,7 @@ export default function MyRoyaltiesPage({
               </div>
               <div className="detail-item">
                 <span className="detail-label">Artist</span>
-                <div className="detail-value">{inspectedRow.artists}</div>
+                <div className="detail-value">{formatCommaSeparatedNames(inspectedRow.artists)}</div>
               </div>
               <div className="detail-item">
                 <span className="detail-label">Album</span>
@@ -489,7 +490,11 @@ export default function MyRoyaltiesPage({
                         #{idx + 1} {col.header}
                       </span>
                       <div className="detail-value">
-                        {String(val ?? "").trim() || <em className="muted-dash">(blank)</em>}
+                        {String(val ?? "").trim()
+                          ? col.key === "artists" || col.key === "composer" || col.key === "producer"
+                            ? formatCommaSeparatedNames(val)
+                            : val
+                          : <em className="muted-dash">(blank)</em>}
                       </div>
                     </div>
                   );

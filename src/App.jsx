@@ -37,7 +37,7 @@ import {
   YAxis,
 } from "recharts";
 import { getCountryDisplayName } from "./schema/metadataSchema";
-import { computeAnalytics } from "./utils/analytics";
+import { computeAnalytics, formatCommaSeparatedNames } from "./utils/analytics";
 import {
   commitDatasetOnServer,
   fetchExportWorkbookData,
@@ -887,7 +887,7 @@ function App() {
                 </option>
                 {filterOptions.artists.map((a) => (
                   <option key={a} value={a}>
-                    {a}
+                    {formatCommaSeparatedNames(a)}
                   </option>
                 ))}
               </select>

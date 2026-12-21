@@ -10,6 +10,7 @@ import {
   scaledToExactString,
   scaledToNumber,
 } from "./decimal.js";
+import { formatCommaSeparatedNames } from "./analytics.js";
 import { serializeCsv } from "./csvParser.js";
 
 function downloadBlob(blob, filename) {
@@ -100,6 +101,8 @@ export function exportWorkbookXlsx({
 
   const labelSheetRows = analytics.byLabel.map((l) => ({
     Label: l.name,
+    "Artists (Singers)": l.artists || "",
+    "Unique Artists": l.uniqueArtists ?? 0,
     Transactions: l.count,
     "Unique Tracks": l.uniqueTracks,
     "Unique Countries": l.uniqueCountries,
@@ -133,7 +136,7 @@ export function exportWorkbookXlsx({
   const trackSheetRows = analytics.byTrack.map((t) => ({
     ISRC: t.isrc,
     Song: t.song,
-    "Artists (Singers)": t.artists,
+    "Artists (Singers)": formatCommaSeparatedNames(t.artists),
     Album: t.album,
     Label: t.label,
     Transactions: t.count,

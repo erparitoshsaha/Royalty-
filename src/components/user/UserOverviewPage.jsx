@@ -20,6 +20,7 @@ import {
 } from "recharts";
 import { getCountryDisplayName } from "../../schema/metadataSchema";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
+import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { parseReportingPeriod } from "../../utils/period";
 import { SimpleChartTooltip, SimpleStatCard } from "./UserShared";
 
@@ -204,7 +205,7 @@ export default function UserOverviewPage({
                     <td>
                       <b>{r.song}</b>
                     </td>
-                    <td>{r.artists}</td>
+                    <td>{formatCommaSeparatedNames(r.artists)}</td>
                     <td>
                       {region && region !== r.country
                         ? `${region} (${r.country})`

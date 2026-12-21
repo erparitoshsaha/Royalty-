@@ -754,15 +754,18 @@ export function RoyaltyAnalyticsView({ analytics }) {
 
   const artistBar = useMemo(
     () =>
-      analytics.byArtist.slice(0, 10).map((a) => ({
-        name: truncateLabel(a.name, 18),
-        fullName: a.name,
-        royalty: a.royaltyNum,
-        royaltyScaled: a.royaltyScaled,
-        streams: a.streams,
-        count: a.count,
-        sharePct: a.sharePct,
-      })),
+      analytics.byArtist.slice(0, 10).map((a) => {
+        const cleanName = a.displayName || a.name;
+        return {
+          name: truncateLabel(cleanName, 18),
+          fullName: cleanName,
+          royalty: a.royaltyNum,
+          royaltyScaled: a.royaltyScaled,
+          streams: a.streams,
+          count: a.count,
+          sharePct: a.sharePct,
+        };
+      }),
     [analytics]
   );
 
@@ -962,12 +965,24 @@ export function RoyaltyAnalyticsView({ analytics }) {
         <div className="analytics-stack">
           <BreakdownTable
             title="Label-wise Royalty Breakdown"
-            subtitle="Grouped by source `Label` column."
+            subtitle="Grouped by source `Label` column. Multiple artists under one label appear comma-separated."
             rows={analytics.byLabel}
             getRowKey={(r) => r.name}
-            searchPlaceholder="Search label..."
+            searchPlaceholder="Search label or artist..."
             columns={[
               { key: "name", label: "Label", sortType: "string", render: (r) => <b>{r.name}</b> },
+              {
+                key: "artists",
+                label: "Artists",
+                sortType: "string",
+                searchValue: (r) => r.artists || "",
+                render: (r) =>
+                  r.artists ? (
+                    <span>{r.artists}</span>
+                  ) : (
+                    <span className="muted-dash">—</span>
+                  ),
+              },
               countCol,
               { key: "uniqueTracks", label: "Tracks (ISRC)", sortType: "number", render: (r) => formatCount(r.uniqueTracks) },
               { key: "uniqueCountries", label: "Countries", sortType: "number", render: (r) => formatCount(r.uniqueCountries) },
@@ -1066,12 +1081,18 @@ export function RoyaltyAnalyticsView({ analytics }) {
         <div className="analytics-stack">
           <BreakdownTable
             title="Artist-wise Royalty Breakdown (`Artists (Singers)`)"
-            subtitle="Exact source artist strings preserved."
+            subtitle="Multiple artists appear comma-separated cleanly."
             rows={analytics.byArtist}
             getRowKey={(r) => r.name}
             searchPlaceholder="Search artist..."
             columns={[
-              { key: "name", label: "Artists (Singers)", sortType: "string", render: (r) => <b>{r.name}</b> },
+              {
+                key: "name",
+                label: "Artists (Singers)",
+                sortType: "string",
+                searchValue: (r) => r.displayName || r.name,
+                render: (r) => <b>{r.displayName || r.name}</b>,
+              },
               { key: "uniqueTracks", label: "Tracks (ISRC)", sortType: "number", render: (r) => formatCount(r.uniqueTracks) },
               { key: "uniqueCountries", label: "Countries", sortType: "number", render: (r) => formatCount(r.uniqueCountries) },
               countCol,

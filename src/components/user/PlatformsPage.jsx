@@ -33,6 +33,7 @@ import {
   fetchRoyaltyTransactions,
 } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
+import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { parseReportingPeriod } from "../../utils/period";
 import {
   MissingPeriodState,
@@ -65,7 +66,10 @@ export default function PlatformsPage({
   const [dspPlatform, setDspPlatform] = useState("ALL");
   const [country, setCountry] = useState("ALL");
   const [monthNum, setMonthNum] = useState("ALL");
-  const [royaltyYear, setRoyaltyYear] = useState("ALL");
+  const [royaltyYear, setRoyaltyYear] = useState(() => {
+    const yrs = filterOptions?.years || [];
+    return yrs.length > 0 ? yrs[yrs.length - 1] : "ALL";
+  });
 
   const [analytics, setAnalytics] = useState(null);
   const [scopedOptions, setScopedOptions] = useState(null);
@@ -174,6 +178,13 @@ export default function PlatformsPage({
   const availableYears =
     scopedOptions?.platformYears || filterOptions?.years || [];
 
+  useEffect(() => {
+    if (!hasPlatformData || availableYears.length === 0) return;
+    if (royaltyYear === "ALL" || !availableYears.includes(royaltyYear)) {
+      setRoyaltyYear(availableYears[availableYears.length - 1]);
+    }
+  }, [hasPlatformData, royaltyYear, availableYears]);
+
   const comparisonChartData = byDsp.slice(0, 12).map((p) => ({
     name: p.platform,
     fullName: p.platform,
@@ -210,11 +221,12 @@ export default function PlatformsPage({
   };
 
   const resetFilters = () => {
+    const yrs = filterOptions?.years || availableYears;
     setSearchQuery("");
     setDspPlatform("ALL");
     setCountry("ALL");
     setMonthNum("ALL");
-    setRoyaltyYear("ALL");
+    setRoyaltyYear(yrs.length > 0 ? yrs[yrs.length - 1] : "ALL");
     setPage(1);
   };
 
@@ -243,14 +255,22 @@ export default function PlatformsPage({
           })}
           icon={Wallet}
           variant="pink"
-          subtitle="Total across matching platforms"
+          subtitle={
+            royaltyYear !== "ALL"
+              ? `Total across matching platforms (${royaltyYear})`
+              : "Total across matching platforms"
+          }
         />
         <SimpleStatCard
           title="Platform Streams"
           value={formatCount(analytics?.totalStreams || 0)}
           icon={Activity}
           variant="orange"
-          subtitle="Total streams on selected platforms"
+          subtitle={
+            royaltyYear !== "ALL"
+              ? `Total streams in ${royaltyYear}`
+              : "Total streams on selected platforms"
+          }
         />
         <SimpleStatCard
           title="Songs on Platforms"
@@ -343,13 +363,16 @@ export default function PlatformsPage({
         {availableYears.length > 0 && (
           <select
             aria-label="Select Year"
-            value={royaltyYear}
+            value={
+              availableYears.includes(royaltyYear)
+                ? royaltyYear
+                : availableYears[availableYears.length - 1]
+            }
             onChange={(e) => {
               setRoyaltyYear(e.target.value);
               setPage(1);
             }}
           >
-            <option value="ALL">All Years ({availableYears.length})</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
                 {yr}
@@ -645,7 +668,7 @@ export default function PlatformsPage({
                         <tr key={`${plat.platform}-${song.isrc}-${song.song}`}>
                           <td>
                             <b>{song.song}</b>
-                            <div className="sub-text">{song.artists}</div>
+                            <div className="sub-text">{formatCommaSeparatedNames(song.artists)}</div>
                           </td>
                           <td className="num-cell">{formatCount(song.streams)}</td>
                           <td className="num-cell">
@@ -684,7 +707,7 @@ export default function PlatformsPage({
             render: (r) => (
               <div>
                 <b>{r.song}</b>
-                <div className="sub-text">{r.artists}</div>
+                <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
               </div>
             ),
           },
@@ -804,7 +827,7 @@ export default function PlatformsPage({
                       )}
                     </td>
                     <td>{r.song}</td>
-                    <td>{r.artists}</td>
+                    <td>{formatCommaSeparatedNames(r.artists)}</td>
                     <td>
                       {region && region !== r.country ? (
                         <span className="country-cell">

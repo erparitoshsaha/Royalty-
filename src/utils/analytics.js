@@ -9,6 +9,28 @@ import {
 } from "./decimal.js";
 import { parseReportingPeriod } from "./period.js";
 
+/**
+ * Splits multi-person metadata cells separated by commas, semicolons, pipes,
+ * or double-whitespace runs (e.g., "Chang Vish  Mihika" in raw source CSVs)
+ * without altering single-spaced individual names ("S. P. Balasubrahmanyam").
+ */
+export function splitMultiNames(raw) {
+  const str = String(raw ?? "").trim();
+  if (!str) return [];
+  return str
+    .split(/\s{2,}|\s*,\s*|\s*;\s*|\s+\|\s+/)
+    .map((s) => s.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+/**
+ * Formats single or multi-artist/contributor strings consistently with ", ".
+ */
+export function formatCommaSeparatedNames(raw) {
+  const parts = splitMultiNames(raw);
+  return parts.length > 0 ? parts.join(", ") : String(raw ?? "").trim();
+}
+
 function updateGroup(map, key, createInitial, record) {
   let entry = map.get(key);
   if (!entry) {
@@ -24,7 +46,11 @@ function updateGroup(map, key, createInitial, record) {
   if (entry.labels) entry.labels.add(record.label);
   if (entry.countries) entry.countries.add(record.country);
   if (entry.users && record.user) entry.users.add(record.user);
-  if (entry.artistsSet && record.artists) entry.artistsSet.add(record.artists);
+  if (entry.artistsSet && record.artists) {
+    for (const artistName of splitMultiNames(record.artists)) {
+      entry.artistsSet.add(artistName);
+    }
+  }
   if (entry.productTypes) {
     entry.productTypes.set(
       record.productType,
@@ -120,6 +146,7 @@ export function computeAnalytics(rows) {
         royaltyScaled: 0n,
         tracks: new Set(),
         countries: new Set(),
+        artistsSet: new Set(),
       }),
       r
     );
@@ -136,6 +163,7 @@ export function computeAnalytics(rows) {
         labels: new Set(),
         users: new Set(),
         tracks: new Set(),
+        artistsSet: new Set(),
       }),
       r
     );
@@ -371,6 +399,8 @@ export function computeAnalytics(rows) {
     name: e.name,
     uniqueTracks: e.tracks.size,
     uniqueCountries: e.countries.size,
+    uniqueArtists: e.artistsSet.size,
+    artists: [...e.artistsSet].join(", "),
   }));
 
   const byUserId = finalizeList(userIdMap, totalRoyaltyScaled, (e) => ({
@@ -378,6 +408,8 @@ export function computeAnalytics(rows) {
     users: [...e.users].join(", "),
     uniqueLabels: e.labels.size,
     uniqueTracks: e.tracks.size,
+    uniqueArtists: e.artistsSet.size,
+    artists: [...e.artistsSet].join(", "),
   }));
 
   const byProductType = finalizeList(productTypeMap, totalRoyaltyScaled, (e) => ({
@@ -389,7 +421,7 @@ export function computeAnalytics(rows) {
   const byTrack = finalizeList(trackMap, totalRoyaltyScaled, (e) => ({
     isrc: e.isrc,
     song: e.song,
-    artists: e.artists,
+    artists: formatCommaSeparatedNames(e.artists),
     album: e.album,
     label: e.label,
     uniqueCountries: e.countries.size,
@@ -398,12 +430,13 @@ export function computeAnalytics(rows) {
 
   const byArtist = finalizeList(artistMap, totalRoyaltyScaled, (e) => ({
     name: e.name,
+    displayName: formatCommaSeparatedNames(e.name),
     uniqueTracks: e.tracks.size,
     uniqueCountries: e.countries.size,
   }));
 
   const byComposer = finalizeList(composerMap, totalRoyaltyScaled, (e) => ({
-    name: e.name,
+    name: formatCommaSeparatedNames(e.name),
     uniqueTracks: e.tracks.size,
   }));
 
@@ -457,7 +490,7 @@ export function computeAnalytics(rows) {
       .map((s) => ({
         isrc: s.isrc,
         song: s.song,
-        artists: s.artists,
+        artists: formatCommaSeparatedNames(s.artists),
         album: s.album,
         count: s.count,
         streams: s.streams,

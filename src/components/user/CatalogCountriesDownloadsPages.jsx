@@ -26,6 +26,7 @@ import BreakdownTable from "../BreakdownTable";
 import { getCountryDisplayName } from "../../schema/metadataSchema";
 import { fetchPeriodAnalytics, fetchRoyaltySummary } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
+import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { SimpleChartTooltip, SimpleStatCard } from "./UserShared";
 
 export function SongsAndAlbumsPage({ filterOptions }) {
@@ -124,7 +125,7 @@ export function SongsAndAlbumsPage({ filterOptions }) {
           <option value="ALL">All Artists ({(filterOptions?.artists || []).length})</option>
           {(filterOptions?.artists || []).map((a) => (
             <option key={a} value={a}>
-              {a}
+              {formatCommaSeparatedNames(a)}
             </option>
           ))}
         </select>
@@ -195,7 +196,12 @@ export function SongsAndAlbumsPage({ filterOptions }) {
           pageSizeDefault={15}
           columns={[
             { key: "song", label: "Song", sortType: "string", render: (r) => <b>{r.song}</b> },
-            { key: "artists", label: "Artist", sortType: "string" },
+            {
+              key: "artists",
+              label: "Artist",
+              sortType: "string",
+              render: (r) => formatCommaSeparatedNames(r.artists),
+            },
             { key: "album", label: "Album", sortType: "string" },
             {
               key: "productTypes",
@@ -363,16 +369,16 @@ export function CountriesPage({ filterOptions }) {
       ? scopedOptions?.countryYears || []
       : [];
 
-  // Keep Year valid when Month or Country changes
+  // Default to latest single year once a country is selected (never leave "All Years" ambiguous)
   useEffect(() => {
-    if (
-      royaltyYear !== "ALL" &&
-      availableYears.length > 0 &&
-      !availableYears.includes(royaltyYear)
-    ) {
+    if (country !== "ALL" && availableYears.length > 0) {
+      if (royaltyYear === "ALL" || !availableYears.includes(royaltyYear)) {
+        setRoyaltyYear(availableYears[availableYears.length - 1]);
+      }
+    } else if (royaltyYear !== "ALL") {
       setRoyaltyYear("ALL");
     }
-  }, [royaltyYear, availableYears]);
+  }, [country, royaltyYear, availableYears]);
 
   const handleCountryChange = (nextCountry) => {
     setCountry(nextCountry);
@@ -425,7 +431,7 @@ export function CountriesPage({ filterOptions }) {
       : chartMode === "songs"
       ? byTrack.slice(0, 12).map((t) => ({
           name: t.song.length > 16 ? `${t.song.slice(0, 15)}…` : t.song,
-          fullName: `${t.song} — ${t.artists}`,
+          fullName: `${t.song} — ${formatCommaSeparatedNames(t.artists)}`,
           royalty: t.royaltyNum,
           royaltyScaled: t.royaltyScaled,
           streams: t.streams,
@@ -495,22 +501,27 @@ export function CountriesPage({ filterOptions }) {
             <select
               id="country-year-select"
               aria-label="3. Select Year"
-              value={royaltyYear}
+              value={
+                country !== "ALL" && availableYears.includes(royaltyYear)
+                  ? royaltyYear
+                  : availableYears[availableYears.length - 1] || "ALL"
+              }
               disabled={country === "ALL" || availableYears.length === 0}
               onChange={(e) => setRoyaltyYear(e.target.value)}
             >
-              <option value="ALL">
-                {country === "ALL"
-                  ? "Select a country first"
-                  : availableYears.length === 0
-                  ? "No year dates in dataset"
-                  : `All Available Years (${availableYears.length})`}
-              </option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
+              {country === "ALL" || availableYears.length === 0 ? (
+                <option value="ALL">
+                  {country === "ALL"
+                    ? "Select a country first"
+                    : "No year dates in dataset"}
                 </option>
-              ))}
+              ) : (
+                availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -706,7 +717,7 @@ export function CountriesPage({ filterOptions }) {
             render: (r) => (
               <div>
                 <b>{r.song}</b>
-                <div className="sub-text">{r.artists}</div>
+                <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
               </div>
             ),
           },
