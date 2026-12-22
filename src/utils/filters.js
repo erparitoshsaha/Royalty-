@@ -31,11 +31,24 @@ function extractAvailableMonthNumsAndYears(records) {
   };
 }
 
+function buildYearMapForMonths(records) {
+  const { months, years } = extractAvailableMonthNumsAndYears(records);
+  const yearsByMonth = { ALL: years };
+  for (const mo of months) {
+    const subRows = records.filter((r) => matchesMonthNumber(r.royaltyMonth, mo.value));
+    yearsByMonth[mo.value] = extractAvailableMonthNumsAndYears(subRows).years;
+  }
+  return { months, yearsByMonth };
+}
+
 /**
  * Computes cascading option lists for sequential selection flows:
  *   Countries page: Country -> Month -> Year
- *   Platforms page: Platform -> Country -> Month -> Year
+ *   Platforms page: Platform -> Month -> Year
  * Strictly scoped to the authenticated user's authorized rows.
+ * Includes a compact `cascadeIndex` map so the UI can narrow cascading
+ * dropdowns during draft selection without firing premature backend requests
+ * prior to clicking GO.
  */
 export function extractCascadedFilterOptions(authorizedRows, filters = {}) {
   const { country = "ALL", dspPlatform = "ALL", monthNum = "ALL" } = filters;
@@ -70,12 +83,39 @@ export function extractCascadedFilterOptions(authorizedRows, filters = {}) {
       : platformCountryRows;
   const platformYearsMeta = extractAvailableMonthNumsAndYears(platformMonthRows);
 
+  // Build compact in-memory cascade index strictly from authorized rows
+  const byCountry = { ALL: buildYearMapForMonths(authorizedRows) };
+  const countryGroups = new Map();
+  const byPlatform = { ALL: buildYearMapForMonths(authorizedRows) };
+  const platformGroups = new Map();
+  for (const r of authorizedRows) {
+    if (r.country) {
+      if (!countryGroups.has(r.country)) countryGroups.set(r.country, []);
+      countryGroups.get(r.country).push(r);
+    }
+    const plat = String(r.dspPlatform || "").trim();
+    if (plat) {
+      if (!platformGroups.has(plat)) platformGroups.set(plat, []);
+      platformGroups.get(plat).push(r);
+    }
+  }
+  for (const [cCode, rows] of countryGroups.entries()) {
+    byCountry[cCode] = buildYearMapForMonths(rows);
+  }
+  for (const [platName, rows] of platformGroups.entries()) {
+    byPlatform[platName] = buildYearMapForMonths(rows);
+  }
+
   return {
     countryMonths: countryMonthsMeta.months,
     countryYears: countryYearsMeta.years,
     platformCountries: [...platCountries].sort((a, b) => a.localeCompare(b)),
     platformMonths: platformMonthsMeta.months,
     platformYears: platformYearsMeta.years,
+    cascadeIndex: {
+      byCountry,
+      byPlatform,
+    },
   };
 }
 
@@ -143,8 +183,11 @@ export function filterTransactions(records, filters = {}) {
     royaltyYear = "ALL",
     monthNum = "ALL",
     q = "",
+    includeCountryInSearch = false,
   } = filters;
 
+  const allowCountryQuery =
+    includeCountryInSearch === true || includeCountryInSearch === "true";
   const query = String(q || "").trim().toLowerCase();
 
   return records.filter((r) => {
@@ -179,8 +222,8 @@ export function filterTransactions(records, filters = {}) {
 
     if (query) {
       const haystack = [
-        r.country,
-        getCountryDisplayName(r.country),
+        allowCountryQuery ? r.country : "",
+        allowCountryQuery ? getCountryDisplayName(r.country) : "",
         r.label,
         r.user,
         r.userId,

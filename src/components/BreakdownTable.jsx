@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
 import { compareScaled } from "../utils/decimal";
+import FilterActionButtons from "./FilterActionButtons";
 
 /**
  * Reusable searchable, sortable, and paginated table for analytical breakdowns
@@ -18,7 +19,8 @@ export default function BreakdownTable({
   getRowKey,
   footnote,
 }) {
-  const [query, setQuery] = useState("");
+  const [draftQuery, setDraftQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
   const [sortKey, setSortKey] = useState(defaultSortKey);
   const [sortDir, setSortDir] = useState(defaultSortDir);
   const [page, setPage] = useState(1);
@@ -29,7 +31,7 @@ export default function BreakdownTable({
   }, [rows]);
 
   const filteredRows = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = appliedQuery.trim().toLowerCase();
     if (!q) return rows;
     return rows.filter((row) =>
       columns.some((col) => {
@@ -37,7 +39,23 @@ export default function BreakdownTable({
         return String(val ?? "").toLowerCase().includes(q);
       })
     );
-  }, [rows, columns, query]);
+  }, [rows, columns, appliedQuery]);
+
+  const canApplySearch = draftQuery.trim() !== appliedQuery.trim();
+  const canClearSearch = Boolean(draftQuery.trim() || appliedQuery.trim());
+
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    if (!canApplySearch) return;
+    setAppliedQuery(draftQuery.trim());
+    setPage(1);
+  };
+
+  const handleClearSearch = () => {
+    setDraftQuery("");
+    setAppliedQuery("");
+    setPage(1);
+  };
 
   const sortedRows = useMemo(() => {
     const col = columns.find((c) => c.key === sortKey);
@@ -81,17 +99,23 @@ export default function BreakdownTable({
           {subtitle && <p>{subtitle}</p>}
         </div>
         <div className="table-actions">
-          <div className="searchbox">
-            <Search size={14} />
-            <input
-              placeholder={searchPlaceholder}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setPage(1);
-              }}
+          <form className="table-search-form" onSubmit={handleSearchSubmit}>
+            <div className="searchbox">
+              <Search size={14} />
+              <input
+                aria-label={searchPlaceholder}
+                placeholder={searchPlaceholder}
+                value={draftQuery}
+                onChange={(e) => setDraftQuery(e.target.value)}
+              />
+            </div>
+            <FilterActionButtons
+              compact
+              canApply={canApplySearch}
+              canClear={canClearSearch}
+              onClear={handleClearSearch}
             />
-          </div>
+          </form>
           <select
             className="page-size-select"
             aria-label="Rows per page"

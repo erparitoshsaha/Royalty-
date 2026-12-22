@@ -105,6 +105,7 @@ function parseQueryFilters(searchParams) {
     royaltyYear: searchParams.get("royaltyYear") || "ALL",
     monthNum: searchParams.get("monthNum") || "ALL",
     q: searchParams.get("q") || "",
+    includeCountryInSearch: searchParams.get("includeCountryInSearch") === "true",
   };
 }
 

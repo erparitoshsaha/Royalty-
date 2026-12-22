@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -27,6 +27,11 @@ import {
   YAxis,
 } from "recharts";
 import BreakdownTable from "../BreakdownTable";
+import FilterActionButtons, {
+  areFiltersEqual,
+  hasActiveFilters,
+  validateFilterDraft,
+} from "../FilterActionButtons";
 import { getCountryDisplayName } from "../../schema/metadataSchema";
 import {
   fetchRoyaltySummary,
@@ -57,22 +62,43 @@ const PLATFORM_PIE_COLORS = [
 export default function PlatformsPage({
   hasPlatformData,
   filterOptions,
+  initialScopedOptions,
   onNavigate,
   onDownloadExcel,
   onDownloadCsv,
   exportBusy,
 }) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [dspPlatform, setDspPlatform] = useState("ALL");
-  const [country, setCountry] = useState("ALL");
-  const [monthNum, setMonthNum] = useState("ALL");
-  const [royaltyYear, setRoyaltyYear] = useState(() => {
+  const defaultYear = useMemo(() => {
     const yrs = filterOptions?.years || [];
     return yrs.length > 0 ? yrs[yrs.length - 1] : "ALL";
-  });
+  }, [filterOptions]);
+
+  const defaultFilters = useMemo(
+    () => ({
+      dspPlatform: "ALL",
+      monthNum: "ALL",
+      royaltyYear: defaultYear,
+      q: "",
+    }),
+    [defaultYear]
+  );
+
+  const [draftFilters, setDraftFilters] = useState(() => ({
+    dspPlatform: "ALL",
+    monthNum: "ALL",
+    royaltyYear: defaultYear,
+    q: "",
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    dspPlatform: "ALL",
+    monthNum: "ALL",
+    royaltyYear: defaultYear,
+    q: "",
+  }));
+  const [filterError, setFilterError] = useState("");
 
   const [analytics, setAnalytics] = useState(null);
-  const [scopedOptions, setScopedOptions] = useState(null);
+  const [scopedOptions, setScopedOptions] = useState(initialScopedOptions || null);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
   const [rows, setRows] = useState([]);
@@ -85,6 +111,21 @@ export default function PlatformsPage({
   const [txLoading, setTxLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
+  // Synchronize default latest year once filterOptions load if nothing customized yet
+  useEffect(() => {
+    if (defaultYear === "ALL") return;
+    setDraftFilters((prev) =>
+      prev.royaltyYear === "ALL" && prev.dspPlatform === "ALL" && prev.monthNum === "ALL"
+        ? { ...prev, royaltyYear: defaultYear }
+        : prev
+    );
+    setAppliedFilters((prev) =>
+      prev.royaltyYear === "ALL" && prev.dspPlatform === "ALL" && prev.monthNum === "ALL"
+        ? { ...prev, royaltyYear: defaultYear }
+        : prev
+    );
+  }, [defaultYear]);
+
   useEffect(() => {
     if (!hasPlatformData) return;
     let active = true;
@@ -92,16 +133,10 @@ export default function PlatformsPage({
       setSummaryLoading(true);
       setErrorMsg("");
       try {
-        const res = await fetchRoyaltySummary({
-          dspPlatform,
-          country,
-          monthNum,
-          royaltyYear,
-          q: searchQuery,
-        });
+        const res = await fetchRoyaltySummary(appliedFilters);
         if (!active) return;
         setAnalytics(res.analytics);
-        setScopedOptions(res.scopedOptions || null);
+        if (res.scopedOptions) setScopedOptions(res.scopedOptions);
       } catch (err) {
         if (!active) return;
         setErrorMsg(err.message || "Unable to load platform summary.");
@@ -113,7 +148,7 @@ export default function PlatformsPage({
     return () => {
       active = false;
     };
-  }, [hasPlatformData, dspPlatform, country, monthNum, royaltyYear, searchQuery]);
+  }, [hasPlatformData, appliedFilters]);
 
   useEffect(() => {
     if (!hasPlatformData) return;
@@ -122,10 +157,12 @@ export default function PlatformsPage({
       setTxLoading(true);
       setErrorMsg("");
       try {
-        const res = await fetchRoyaltyTransactions(
-          { dspPlatform, country, monthNum, royaltyYear, q: searchQuery },
-          { sortKey, sortDir, page, pageSize }
-        );
+        const res = await fetchRoyaltyTransactions(appliedFilters, {
+          sortKey,
+          sortDir,
+          page,
+          pageSize,
+        });
         if (!active) return;
         setRows(res.rows || []);
         setTotalRows(res.totalRows || 0);
@@ -141,18 +178,31 @@ export default function PlatformsPage({
     return () => {
       active = false;
     };
-  }, [
-    hasPlatformData,
-    dspPlatform,
-    country,
-    monthNum,
-    royaltyYear,
-    searchQuery,
-    sortKey,
-    sortDir,
-    page,
-    pageSize,
-  ]);
+  }, [hasPlatformData, appliedFilters, sortKey, sortDir, page, pageSize]);
+
+  const byPlatformIndex = (scopedOptions || initialScopedOptions)?.cascadeIndex?.byPlatform || null;
+  const availablePlatforms = filterOptions?.platforms || [];
+
+  const draftPlatformMeta =
+    byPlatformIndex?.[draftFilters.dspPlatform] || byPlatformIndex?.ALL || null;
+  const availableMonths = draftPlatformMeta?.months || scopedOptions?.platformMonths || [];
+  const availableYears =
+    draftPlatformMeta?.yearsByMonth?.[draftFilters.monthNum] ||
+    draftPlatformMeta?.yearsByMonth?.ALL ||
+    filterOptions?.years ||
+    [];
+
+  const hasPendingChanges = useMemo(
+    () => !areFiltersEqual(draftFilters, appliedFilters),
+    [draftFilters, appliedFilters]
+  );
+
+  const canClearFilters = useMemo(
+    () =>
+      hasActiveFilters(draftFilters, defaultFilters) ||
+      hasActiveFilters(appliedFilters, defaultFilters),
+    [draftFilters, appliedFilters, defaultFilters]
+  );
 
   if (!hasPlatformData) {
     return (
@@ -167,23 +217,66 @@ export default function PlatformsPage({
     );
   }
 
+  const handleDraftPlatformChange = (nextPlat) => {
+    setFilterError("");
+    const platMeta = byPlatformIndex?.[nextPlat] || byPlatformIndex?.ALL;
+    const nextYears = platMeta?.yearsByMonth?.ALL || filterOptions?.years || [];
+    const nextYr = nextYears.length > 0 ? nextYears[nextYears.length - 1] : "ALL";
+    setDraftFilters((prev) => ({
+      ...prev,
+      dspPlatform: nextPlat,
+      monthNum: "ALL",
+      royaltyYear: nextYr,
+    }));
+  };
+
+  const handleDraftMonthChange = (nextMonth) => {
+    setFilterError("");
+    const platMeta =
+      byPlatformIndex?.[draftFilters.dspPlatform] || byPlatformIndex?.ALL;
+    const nextYears =
+      platMeta?.yearsByMonth?.[nextMonth] ||
+      platMeta?.yearsByMonth?.ALL ||
+      filterOptions?.years ||
+      [];
+    const nextYr = nextYears.includes(draftFilters.royaltyYear)
+      ? draftFilters.royaltyYear
+      : nextYears.length > 0
+      ? nextYears[nextYears.length - 1]
+      : "ALL";
+    setDraftFilters((prev) => ({
+      ...prev,
+      monthNum: nextMonth,
+      royaltyYear: nextYr,
+    }));
+  };
+
+  const handleGoSubmit = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    const check = validateFilterDraft(draftFilters);
+    if (!check.valid) {
+      setFilterError(check.error);
+      return;
+    }
+    setFilterError("");
+    if (areFiltersEqual(check.filters, appliedFilters)) return;
+    setDraftFilters(check.filters);
+    setAppliedFilters(check.filters);
+    setPage(1);
+  };
+
+  const resetFilters = () => {
+    setFilterError("");
+    setDraftFilters({ ...defaultFilters });
+    setAppliedFilters({ ...defaultFilters });
+    setPage(1);
+  };
+
   const byDsp = analytics?.byDsp || [];
   const byTrack = analytics?.byTrack || [];
   const totalSongsAcrossSelection = byTrack.length;
   const topPlatform = byDsp[0] || null;
-  const availablePlatforms = filterOptions?.platforms || [];
-  const availableCountries =
-    scopedOptions?.platformCountries || filterOptions?.countries || [];
-  const availableMonths = scopedOptions?.platformMonths || [];
-  const availableYears =
-    scopedOptions?.platformYears || filterOptions?.years || [];
-
-  useEffect(() => {
-    if (!hasPlatformData || availableYears.length === 0) return;
-    if (royaltyYear === "ALL" || !availableYears.includes(royaltyYear)) {
-      setRoyaltyYear(availableYears[availableYears.length - 1]);
-    }
-  }, [hasPlatformData, royaltyYear, availableYears]);
+  const isFetching = summaryLoading || txLoading;
 
   const comparisonChartData = byDsp.slice(0, 12).map((p) => ({
     name: p.platform.length > 15 ? `${p.platform.slice(0, 14)}…` : p.platform,
@@ -204,10 +297,11 @@ export default function PlatformsPage({
     sharePct: p.sharePct,
   }));
 
-  const activeFilters = { dspPlatform, country, monthNum, royaltyYear, q: searchQuery };
+  const appliedPlat = appliedFilters.dspPlatform;
+  const appliedYear = appliedFilters.royaltyYear;
   const fileTag =
-    dspPlatform && dspPlatform !== "ALL"
-      ? dspPlatform.replace(/[^A-Za-z0-9_-]+/g, "_")
+    appliedPlat && appliedPlat !== "ALL"
+      ? appliedPlat.replace(/[^A-Za-z0-9_-]+/g, "_")
       : "All_Platforms";
 
   const toggleSort = (key) => {
@@ -217,16 +311,6 @@ export default function PlatformsPage({
       setSortKey(key);
       setSortDir(key === "royalty" || key === "stream" ? "desc" : "asc");
     }
-    setPage(1);
-  };
-
-  const resetFilters = () => {
-    const yrs = filterOptions?.years || availableYears;
-    setSearchQuery("");
-    setDspPlatform("ALL");
-    setCountry("ALL");
-    setMonthNum("ALL");
-    setRoyaltyYear(yrs.length > 0 ? yrs[yrs.length - 1] : "ALL");
     setPage(1);
   };
 
@@ -256,8 +340,8 @@ export default function PlatformsPage({
           icon={Wallet}
           variant="pink"
           subtitle={
-            royaltyYear !== "ALL"
-              ? `Total across matching platforms (${royaltyYear})`
+            appliedYear !== "ALL"
+              ? `Total across matching platforms (${appliedYear})`
               : "Total across matching platforms"
           }
         />
@@ -267,8 +351,8 @@ export default function PlatformsPage({
           icon={Activity}
           variant="orange"
           subtitle={
-            royaltyYear !== "ALL"
-              ? `Total streams in ${royaltyYear}`
+            appliedYear !== "ALL"
+              ? `Total streams in ${appliedYear}`
               : "Total streams on selected platforms"
           }
         />
@@ -281,8 +365,8 @@ export default function PlatformsPage({
         />
       </div>
 
-      {/* Search, Platform Selector & Platform Report Downloads */}
-      <div className="filter-bar">
+      {/* Search, Platform Selector & Platform Report Downloads (Country removed; applies on GO) */}
+      <form className="filter-bar" onSubmit={handleGoSubmit}>
         <div className="filter-title">
           <SlidersHorizontal size={15} />
           <span>Platform Filters</span>
@@ -293,24 +377,18 @@ export default function PlatformsPage({
           <input
             aria-label="Search by platform or song"
             placeholder="Search by platform, DSP ID, or song..."
-            value={searchQuery}
+            value={draftFilters.q}
             onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setPage(1);
+              setFilterError("");
+              setDraftFilters((prev) => ({ ...prev, q: e.target.value }));
             }}
           />
         </div>
 
         <select
           aria-label="Select Platform"
-          value={dspPlatform}
-          onChange={(e) => {
-            setDspPlatform(e.target.value);
-            setCountry("ALL");
-            setMonthNum("ALL");
-            setRoyaltyYear("ALL");
-            setPage(1);
-          }}
+          value={draftFilters.dspPlatform}
+          onChange={(e) => handleDraftPlatformChange(e.target.value)}
         >
           <option value="ALL">All Platforms ({availablePlatforms.length})</option>
           {availablePlatforms.map((plat) => (
@@ -320,36 +398,11 @@ export default function PlatformsPage({
           ))}
         </select>
 
-        <select
-          aria-label="Select Country"
-          value={country}
-          onChange={(e) => {
-            setCountry(e.target.value);
-            setMonthNum("ALL");
-            setRoyaltyYear("ALL");
-            setPage(1);
-          }}
-        >
-          <option value="ALL">All Countries ({availableCountries.length})</option>
-          {availableCountries.map((c) => {
-            const region = getCountryDisplayName(c);
-            return (
-              <option key={c} value={c}>
-                {region && region !== c ? `${region} (${c})` : c}
-              </option>
-            );
-          })}
-        </select>
-
         {availableMonths.length > 0 && (
           <select
             aria-label="Select Month"
-            value={monthNum}
-            onChange={(e) => {
-              setMonthNum(e.target.value);
-              setRoyaltyYear("ALL");
-              setPage(1);
-            }}
+            value={draftFilters.monthNum}
+            onChange={(e) => handleDraftMonthChange(e.target.value)}
           >
             <option value="ALL">All Months ({availableMonths.length})</option>
             {availableMonths.map((mo) => (
@@ -364,13 +417,13 @@ export default function PlatformsPage({
           <select
             aria-label="Select Year"
             value={
-              availableYears.includes(royaltyYear)
-                ? royaltyYear
+              availableYears.includes(draftFilters.royaltyYear)
+                ? draftFilters.royaltyYear
                 : availableYears[availableYears.length - 1]
             }
             onChange={(e) => {
-              setRoyaltyYear(e.target.value);
-              setPage(1);
+              setFilterError("");
+              setDraftFilters((prev) => ({ ...prev, royaltyYear: e.target.value }));
             }}
           >
             {availableYears.map((yr) => (
@@ -381,16 +434,23 @@ export default function PlatformsPage({
           </select>
         )}
 
-        <button type="button" className="reset-btn" onClick={resetFilters}>
-          Reset
-        </button>
+        {hasPendingChanges && (
+          <span className="pending-filter-badge">Click GO to apply</span>
+        )}
+
+        <FilterActionButtons
+          loading={isFetching}
+          canApply={hasPendingChanges}
+          canClear={canClearFilters}
+          onClear={resetFilters}
+        />
 
         <button
           type="button"
           className="secondary-btn compact"
           disabled={totalRows === 0}
           onClick={() =>
-            onDownloadCsv(activeFilters, `TKD_Platform_Report_${fileTag}.csv`)
+            onDownloadCsv(appliedFilters, `TKD_Platform_Report_${fileTag}.csv`)
           }
         >
           <Download size={14} /> CSV
@@ -400,14 +460,16 @@ export default function PlatformsPage({
           className="primary-btn compact"
           disabled={totalRows === 0 || exportBusy}
           onClick={() =>
-            onDownloadExcel(activeFilters, `TKD_Platform_Report_${fileTag}.xlsx`)
+            onDownloadExcel(appliedFilters, `TKD_Platform_Report_${fileTag}.xlsx`)
           }
         >
           <Download size={14} /> {exportBusy ? "Preparing..." : "Excel"}
         </button>
-      </div>
+      </form>
 
-      {errorMsg && <div className="warning-banner">{errorMsg}</div>}
+      {(errorMsg || filterError) && (
+        <div className="warning-banner">{filterError || errorMsg}</div>
+      )}
 
       {/* Platform Comparison Charts */}
       {summaryLoading && !analytics ? (
@@ -697,8 +759,8 @@ export default function PlatformsPage({
 
       {/* Song-wise Performance for Active Platform Selection */}
       <BreakdownTable
-        title={`Song-wise Performance${dspPlatform !== "ALL" ? ` on ${dspPlatform}` : ""}`}
-        subtitle="Songs ranked by royalty across your selected platform, country, month, and year."
+        title={`Song-wise Performance${appliedPlat !== "ALL" ? ` on ${appliedPlat}` : ""}`}
+        subtitle="Songs ranked by royalty across your selected platform, month, and year."
         rows={byTrack}
         getRowKey={(r) => `${r.isrc}-${r.song}`}
         searchPlaceholder="Search song or artist..."
@@ -755,7 +817,7 @@ export default function PlatformsPage({
               <h2>Detailed Platform-wise Records</h2>
               <p>
                 Showing {formatCount(totalRows)} matching records
-                {dspPlatform !== "ALL" ? ` on ${dspPlatform}` : ""}.
+                {appliedPlat !== "ALL" ? ` on ${appliedPlat}` : ""}.
               </p>
             </div>
           </div>

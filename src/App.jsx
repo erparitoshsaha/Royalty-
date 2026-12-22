@@ -60,6 +60,11 @@ import {
 } from "./components/AnalyticsSection";
 import AdminUsersPanel from "./components/AdminUsersPanel";
 import BreakdownTable from "./components/BreakdownTable";
+import FilterActionButtons, {
+  areFiltersEqual,
+  hasActiveFilters,
+  validateFilterDraft,
+} from "./components/FilterActionButtons";
 import ImportWorkflow from "./components/ImportWorkflow";
 import LoginPortal from "./components/LoginPortal";
 import TransactionTable from "./components/TransactionTable";
@@ -79,6 +84,17 @@ const EMPTY_FILTER_OPTIONS = {
   months: [],
   years: [],
   periodMonths: [],
+};
+
+const DEFAULT_ADMIN_FILTERS = {
+  label: "ALL",
+  userId: "ALL",
+  productType: "ALL",
+  song: "ALL",
+  artist: "ALL",
+  isrc: "ALL",
+  royaltyMonth: "ALL",
+  q: "",
 };
 
 const ADMIN_NAV = [
@@ -138,55 +154,50 @@ function App() {
   const [page, setPage] = useState("Dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  // Filters scoped server-side
-  const [countryFilter, setCountryFilter] = useState("ALL");
-  const [labelFilter, setLabelFilter] = useState("ALL");
-  const [userIdFilter, setUserIdFilter] = useState("ALL");
-  const [productTypeFilter, setProductTypeFilter] = useState("ALL");
-  const [songFilter, setSongFilter] = useState("ALL");
-  const [artistFilter, setArtistFilter] = useState("ALL");
-  const [isrcFilter, setIsrcFilter] = useState("ALL");
-  const [royaltyMonthFilter, setRoyaltyMonthFilter] = useState("ALL");
-  const [query, setQuery] = useState("");
-
-  const activeFilters = useMemo(
-    () => ({
-      country: countryFilter,
-      label: labelFilter,
-      userId: userIdFilter,
-      productType: productTypeFilter,
-      song: songFilter,
-      artist: artistFilter,
-      isrc: isrcFilter,
-      royaltyMonth: royaltyMonthFilter,
-      q: query,
-    }),
-    [
-      countryFilter,
-      labelFilter,
-      userIdFilter,
-      productTypeFilter,
-      songFilter,
-      artistFilter,
-      isrcFilter,
-      royaltyMonthFilter,
-      query,
-    ]
-  );
+  // Draft vs Applied filters scoped server-side (Country dropdown intentionally removed from general panels)
+  const [draftFilters, setDraftFilters] = useState(() => ({ ...DEFAULT_ADMIN_FILTERS }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({ ...DEFAULT_ADMIN_FILTERS }));
+  const [filterBusy, setFilterBusy] = useState(false);
+  const [filterError, setFilterError] = useState("");
 
   const isAdmin = currentUser?.role === "ADMIN";
   const nav = isAdmin ? ADMIN_NAV : USER_NAV;
 
+  const hasPendingFilterChanges = useMemo(
+    () => !areFiltersEqual(draftFilters, appliedFilters),
+    [draftFilters, appliedFilters]
+  );
+
+  const canClearAdminFilters = useMemo(
+    () =>
+      hasActiveFilters(draftFilters, DEFAULT_ADMIN_FILTERS) ||
+      hasActiveFilters(appliedFilters, DEFAULT_ADMIN_FILTERS),
+    [draftFilters, appliedFilters]
+  );
+
+  const updateDraftFilter = (key, value) => {
+    setFilterError("");
+    setDraftFilters((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleApplyFilters = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    const check = validateFilterDraft(draftFilters);
+    if (!check.valid) {
+      setFilterError(check.error);
+      return;
+    }
+    setFilterError("");
+    if (areFiltersEqual(check.filters, appliedFilters)) return;
+    setDraftFilters(check.filters);
+    setAppliedFilters(check.filters);
+    setTxPage(1);
+  };
+
   const resetFilters = useCallback(() => {
-    setCountryFilter("ALL");
-    setLabelFilter("ALL");
-    setUserIdFilter("ALL");
-    setProductTypeFilter("ALL");
-    setSongFilter("ALL");
-    setArtistFilter("ALL");
-    setIsrcFilter("ALL");
-    setRoyaltyMonthFilter("ALL");
-    setQuery("");
+    setFilterError("");
+    setDraftFilters({ ...DEFAULT_ADMIN_FILTERS });
+    setAppliedFilters({ ...DEFAULT_ADMIN_FILTERS });
     setTxPage(1);
   }, []);
 
@@ -212,11 +223,12 @@ function App() {
 
   const loadSummaryAndTransactions = useCallback(async () => {
     if (!currentUser || currentUser.role !== "ADMIN") return;
+    setFilterBusy(true);
     setDataError("");
     try {
       const [sumRes, txRes] = await Promise.all([
-        fetchRoyaltySummary(activeFilters),
-        fetchRoyaltyTransactions(activeFilters, {
+        fetchRoyaltySummary(appliedFilters),
+        fetchRoyaltyTransactions(appliedFilters, {
           sortKey: txSortKey,
           sortDir: txSortDir,
           page: txPage,
@@ -244,8 +256,10 @@ function App() {
         return;
       }
       setDataError(err.message || "Failed to load authorized royalty data.");
+    } finally {
+      setFilterBusy(false);
     }
-  }, [currentUser, activeFilters, txSortKey, txSortDir, txPage, txPageSize]);
+  }, [currentUser, appliedFilters, txSortKey, txSortDir, txPage, txPageSize]);
 
   useEffect(() => {
     loadSummaryAndTransactions();
@@ -339,50 +353,38 @@ function App() {
   };
 
   const activeFilterCount =
-    (countryFilter !== "ALL" ? 1 : 0) +
-    (labelFilter !== "ALL" ? 1 : 0) +
-    (userIdFilter !== "ALL" ? 1 : 0) +
-    (productTypeFilter !== "ALL" ? 1 : 0) +
-    (songFilter !== "ALL" ? 1 : 0) +
-    (artistFilter !== "ALL" ? 1 : 0) +
-    (isrcFilter !== "ALL" ? 1 : 0) +
-    (royaltyMonthFilter !== "ALL" ? 1 : 0) +
-    (query.trim() ? 1 : 0);
+    (appliedFilters.label !== "ALL" ? 1 : 0) +
+    (appliedFilters.userId !== "ALL" ? 1 : 0) +
+    (appliedFilters.productType !== "ALL" ? 1 : 0) +
+    (appliedFilters.song !== "ALL" ? 1 : 0) +
+    (appliedFilters.artist !== "ALL" ? 1 : 0) +
+    (appliedFilters.isrc !== "ALL" ? 1 : 0) +
+    (appliedFilters.royaltyMonth !== "ALL" ? 1 : 0) +
+    (appliedFilters.q.trim() ? 1 : 0);
 
   const filterSummary = useMemo(() => {
     const parts = [];
     if (!isAdmin && currentUser?.mappedUserIds?.length) {
       parts.push(`Account Scope=${currentUser.mappedUserIds.join(", ")}`);
     }
-    if (countryFilter !== "ALL") parts.push(`Country=${countryFilter}`);
-    if (labelFilter !== "ALL") parts.push(`Label=${labelFilter}`);
-    if (userIdFilter !== "ALL") parts.push(`User ID=${userIdFilter}`);
-    if (productTypeFilter !== "ALL") parts.push(`Product Type=${productTypeFilter}`);
-    if (songFilter !== "ALL") parts.push(`Song=${songFilter}`);
-    if (artistFilter !== "ALL") parts.push(`Artist=${artistFilter}`);
-    if (isrcFilter !== "ALL") parts.push(`ISRC=${isrcFilter}`);
-    if (royaltyMonthFilter !== "ALL") parts.push(`Royalty Month=${royaltyMonthFilter}`);
-    if (query.trim()) parts.push(`Search="${query.trim()}"`);
+    if (appliedFilters.label !== "ALL") parts.push(`Label=${appliedFilters.label}`);
+    if (appliedFilters.userId !== "ALL") parts.push(`User ID=${appliedFilters.userId}`);
+    if (appliedFilters.productType !== "ALL") parts.push(`Product Type=${appliedFilters.productType}`);
+    if (appliedFilters.song !== "ALL") parts.push(`Song=${appliedFilters.song}`);
+    if (appliedFilters.artist !== "ALL") parts.push(`Artist=${appliedFilters.artist}`);
+    if (appliedFilters.isrc !== "ALL") parts.push(`ISRC=${appliedFilters.isrc}`);
+    if (appliedFilters.royaltyMonth !== "ALL") {
+      parts.push(`Royalty Month=${appliedFilters.royaltyMonth}`);
+    }
+    if (appliedFilters.q.trim()) parts.push(`Search="${appliedFilters.q.trim()}"`);
     return parts.join(" | ");
-  }, [
-    isAdmin,
-    currentUser,
-    countryFilter,
-    labelFilter,
-    userIdFilter,
-    productTypeFilter,
-    songFilter,
-    artistFilter,
-    isrcFilter,
-    royaltyMonthFilter,
-    query,
-  ]);
+  }, [isAdmin, currentUser, appliedFilters]);
 
   const handleExportExcel = async () => {
     setExportBusy(true);
     setDataError("");
     try {
-      const wbData = await fetchExportWorkbookData(activeFilters);
+      const wbData = await fetchExportWorkbookData(appliedFilters);
       exportWorkbookXlsx({
         rows: wbData.rows,
         analytics: wbData.analytics,
@@ -397,7 +399,7 @@ function App() {
   };
 
   const handleExportCsv = () => {
-    const url = getCsvExportDownloadUrl(activeFilters);
+    const url = getCsvExportDownloadUrl(appliedFilters);
     const link = document.createElement("a");
     link.href = url;
     link.download = datasetInfo?.isDemo
@@ -767,49 +769,25 @@ function App() {
             </div>
           )}
 
-          {dataError && (
+          {(dataError || filterError) && (
             <div className="warning-banner" style={{ marginBottom: 14 }}>
               <AlertTriangle size={16} />
-              <span>{dataError}</span>
+              <span>{filterError || dataError}</span>
             </div>
           )}
 
-          {/* Global Filters Bar (ignored on User Management & Import History views) */}
+          {/* Global Filters Bar (Country dropdown intentionally omitted from general panels; requires clicking GO) */}
           {page !== "User Management" && page !== "Import History" && (
-            <div className="filter-bar">
+            <form className="filter-bar" onSubmit={handleApplyFilters}>
               <div className="filter-title">
                 <SlidersHorizontal size={15} />
                 <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
               </div>
 
               <select
-                aria-label="Filter by Country"
-                value={countryFilter}
-                onChange={(e) => {
-                  setCountryFilter(e.target.value);
-                  setTxPage(1);
-                }}
-              >
-                <option value="ALL">
-                  All Countries ({filterOptions.countries.length})
-                </option>
-                {filterOptions.countries.map((c) => {
-                  const region = getCountryDisplayName(c);
-                  return (
-                    <option key={c} value={c}>
-                      {region && region !== c ? `${c} — ${region}` : c}
-                    </option>
-                  );
-                })}
-              </select>
-
-              <select
                 aria-label="Filter by Label"
-                value={labelFilter}
-                onChange={(e) => {
-                  setLabelFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.label}
+                onChange={(e) => updateDraftFilter("label", e.target.value)}
               >
                 <option value="ALL">
                   All Labels ({filterOptions.labels.length})
@@ -823,11 +801,8 @@ function App() {
 
               <select
                 aria-label="Filter by User ID"
-                value={userIdFilter}
-                onChange={(e) => {
-                  setUserIdFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.userId}
+                onChange={(e) => updateDraftFilter("userId", e.target.value)}
               >
                 <option value="ALL">
                   All Authorized User IDs ({filterOptions.userIds.length})
@@ -841,11 +816,8 @@ function App() {
 
               <select
                 aria-label="Filter by Product Type"
-                value={productTypeFilter}
-                onChange={(e) => {
-                  setProductTypeFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.productType}
+                onChange={(e) => updateDraftFilter("productType", e.target.value)}
               >
                 <option value="ALL">
                   All Product Types ({filterOptions.productTypes.length})
@@ -859,11 +831,8 @@ function App() {
 
               <select
                 aria-label="Filter by Song"
-                value={songFilter}
-                onChange={(e) => {
-                  setSongFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.song}
+                onChange={(e) => updateDraftFilter("song", e.target.value)}
               >
                 <option value="ALL">
                   All Songs ({filterOptions.songs.length})
@@ -877,11 +846,8 @@ function App() {
 
               <select
                 aria-label="Filter by Artist"
-                value={artistFilter}
-                onChange={(e) => {
-                  setArtistFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.artist}
+                onChange={(e) => updateDraftFilter("artist", e.target.value)}
               >
                 <option value="ALL">
                   All Artists ({filterOptions.artists.length})
@@ -895,11 +861,8 @@ function App() {
 
               <select
                 aria-label="Filter by ISRC"
-                value={isrcFilter}
-                onChange={(e) => {
-                  setIsrcFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                value={draftFilters.isrc}
+                onChange={(e) => updateDraftFilter("isrc", e.target.value)}
               >
                 <option value="ALL">
                   All ISRCs ({filterOptions.isrcs.length})
@@ -913,12 +876,9 @@ function App() {
 
               <select
                 aria-label="Filter by Royalty Month"
-                value={royaltyMonthFilter}
+                value={draftFilters.royaltyMonth}
                 disabled={filterOptions.months.length === 0}
-                onChange={(e) => {
-                  setRoyaltyMonthFilter(e.target.value);
-                  setTxPage(1);
-                }}
+                onChange={(e) => updateDraftFilter("royaltyMonth", e.target.value)}
               >
                 {filterOptions.months.length === 0 ? (
                   <option value="ALL">Royalty Month: Data not available</option>
@@ -940,19 +900,23 @@ function App() {
                 <Search size={14} />
                 <input
                   aria-label="Global search"
-                  placeholder="Quick search..."
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setTxPage(1);
-                  }}
+                  placeholder="Search song, label, artist, ISRC..."
+                  value={draftFilters.q}
+                  onChange={(e) => updateDraftFilter("q", e.target.value)}
                 />
               </div>
 
-              <button type="button" className="reset-btn" onClick={resetFilters}>
-                Reset
-              </button>
-            </div>
+              {hasPendingFilterChanges && (
+                <span className="pending-filter-badge">Click GO to apply</span>
+              )}
+
+              <FilterActionButtons
+                loading={filterBusy}
+                canApply={hasPendingFilterChanges}
+                canClear={canClearAdminFilters}
+                onClear={resetFilters}
+              />
+            </form>
           )}
 
           {page === "User Management" && isAdmin ? (
@@ -1151,9 +1115,17 @@ function App() {
                     compact
                     title={isAdmin ? "Royalty transactions (All Records)" : "My Royalty transactions"}
                     subtitle={`Showing filtered records (${formatCount(matchedCount)} matching). Click Details on any row to view all 21 source columns.`}
-                    searchQuery={query}
+                    searchQuery={appliedFilters.q}
+                    loading={filterBusy}
                     onSearchChange={(qVal) => {
-                      setQuery(qVal);
+                      const nextQ = String(qVal ?? "").trim();
+                      setDraftFilters((prev) => ({ ...prev, q: nextQ }));
+                      setAppliedFilters((prev) => ({ ...prev, q: nextQ }));
+                      setTxPage(1);
+                    }}
+                    onSearchClear={() => {
+                      setDraftFilters((prev) => ({ ...prev, q: "" }));
+                      setAppliedFilters((prev) => ({ ...prev, q: "" }));
                       setTxPage(1);
                     }}
                     serverTotalRows={matchedCount}
@@ -1315,9 +1287,17 @@ function App() {
                   subtitle={`Showing ${formatCount(matchedCount)} matching records out of ${formatCount(
                     authorizedCount
                   )} authorized records. Toggle 'All 21 cols' or click Details on any row.`}
-                  searchQuery={query}
+                  searchQuery={appliedFilters.q}
+                  loading={filterBusy}
                   onSearchChange={(qVal) => {
-                    setQuery(qVal);
+                    const nextQ = String(qVal ?? "").trim();
+                    setDraftFilters((prev) => ({ ...prev, q: nextQ }));
+                    setAppliedFilters((prev) => ({ ...prev, q: nextQ }));
+                    setTxPage(1);
+                  }}
+                  onSearchClear={() => {
+                    setDraftFilters((prev) => ({ ...prev, q: "" }));
+                    setAppliedFilters((prev) => ({ ...prev, q: "" }));
                     setTxPage(1);
                   }}
                   serverTotalRows={matchedCount}
@@ -1345,7 +1325,9 @@ function App() {
 
           <footer>
             © 2026 TKD. Royalty analytics portal <span>·</span>{" "}
-            {datasetInfo?.isDemo
+            {datasetInfo?.isSynthetic
+              ? "Active Synthetic Test Dataset (TKD_Synthetic_Test_Metadata.csv — Non-Production)"
+              : datasetInfo?.isDemo
               ? "Active Demo Working Dataset (Metadata-Format.csv — Non-Production)"
               : "Production Dataset Mode"}{" "}
             <span>·</span>{" "}

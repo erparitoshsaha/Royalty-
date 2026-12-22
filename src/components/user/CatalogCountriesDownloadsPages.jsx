@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownToLine,
   CalendarClock,
@@ -7,6 +7,7 @@ import {
   FileText,
   Globe2,
   Music2,
+  Radio,
   Search,
   SlidersHorizontal,
   TrendingUp,
@@ -23,22 +24,49 @@ import {
   YAxis,
 } from "recharts";
 import BreakdownTable from "../BreakdownTable";
+import FilterActionButtons, {
+  areFiltersEqual,
+  hasActiveFilters,
+  validateFilterDraft,
+} from "../FilterActionButtons";
 import { getCountryDisplayName } from "../../schema/metadataSchema";
 import { fetchPeriodAnalytics, fetchRoyaltySummary } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
 import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { SimpleChartTooltip, SimpleStatCard } from "./UserShared";
 
+const DEFAULT_SONGS_FILTERS = {
+  artist: "ALL",
+  album: "ALL",
+  productType: "ALL",
+  q: "",
+};
+
 export function SongsAndAlbumsPage({ filterOptions }) {
   const [viewMode, setViewMode] = useState("songs");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [artist, setArtist] = useState("ALL");
-  const [album, setAlbum] = useState("ALL");
-  const [productType, setProductType] = useState("ALL");
+  const [draftFilters, setDraftFilters] = useState(() => ({
+    ...DEFAULT_SONGS_FILTERS,
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    ...DEFAULT_SONGS_FILTERS,
+  }));
+  const [filterError, setFilterError] = useState("");
 
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+
+  const hasPendingChanges = useMemo(
+    () => !areFiltersEqual(draftFilters, appliedFilters),
+    [draftFilters, appliedFilters]
+  );
+
+  const canClearFilters = useMemo(
+    () =>
+      hasActiveFilters(draftFilters, DEFAULT_SONGS_FILTERS) ||
+      hasActiveFilters(appliedFilters, DEFAULT_SONGS_FILTERS),
+    [draftFilters, appliedFilters]
+  );
 
   useEffect(() => {
     let active = true;
@@ -46,12 +74,7 @@ export function SongsAndAlbumsPage({ filterOptions }) {
       setLoading(true);
       setErrorMsg("");
       try {
-        const res = await fetchRoyaltySummary({
-          artist,
-          album,
-          productType,
-          q: searchQuery,
-        });
+        const res = await fetchRoyaltySummary(appliedFilters);
         if (!active) return;
         setAnalytics(res.analytics);
       } catch (err) {
@@ -65,13 +88,30 @@ export function SongsAndAlbumsPage({ filterOptions }) {
     return () => {
       active = false;
     };
-  }, [artist, album, productType, searchQuery]);
+  }, [appliedFilters]);
+
+  const updateDraft = (key, value) => {
+    setFilterError("");
+    setDraftFilters((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleGoSubmit = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    const check = validateFilterDraft(draftFilters);
+    if (!check.valid) {
+      setFilterError(check.error);
+      return;
+    }
+    setFilterError("");
+    if (areFiltersEqual(check.filters, appliedFilters)) return;
+    setDraftFilters(check.filters);
+    setAppliedFilters(check.filters);
+  };
 
   const resetFilters = () => {
-    setSearchQuery("");
-    setArtist("ALL");
-    setAlbum("ALL");
-    setProductType("ALL");
+    setFilterError("");
+    setDraftFilters({ ...DEFAULT_SONGS_FILTERS });
+    setAppliedFilters({ ...DEFAULT_SONGS_FILTERS });
   };
 
   return (
@@ -100,8 +140,8 @@ export function SongsAndAlbumsPage({ filterOptions }) {
         />
       </div>
 
-      {/* Catalogue Search & Filters */}
-      <div className="filter-bar">
+      {/* Catalogue Search & Filters (applies on GO) */}
+      <form className="filter-bar" onSubmit={handleGoSubmit}>
         <div className="filter-title">
           <SlidersHorizontal size={15} />
           <span>Filter Music</span>
@@ -112,15 +152,15 @@ export function SongsAndAlbumsPage({ filterOptions }) {
           <input
             aria-label="Search songs or albums"
             placeholder="Search song, artist, or album..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            value={draftFilters.q}
+            onChange={(e) => updateDraft("q", e.target.value)}
           />
         </div>
 
         <select
           aria-label="Filter by Artist"
-          value={artist}
-          onChange={(e) => setArtist(e.target.value)}
+          value={draftFilters.artist}
+          onChange={(e) => updateDraft("artist", e.target.value)}
         >
           <option value="ALL">All Artists ({(filterOptions?.artists || []).length})</option>
           {(filterOptions?.artists || []).map((a) => (
@@ -132,8 +172,8 @@ export function SongsAndAlbumsPage({ filterOptions }) {
 
         <select
           aria-label="Filter by Album"
-          value={album}
-          onChange={(e) => setAlbum(e.target.value)}
+          value={draftFilters.album}
+          onChange={(e) => updateDraft("album", e.target.value)}
         >
           <option value="ALL">All Albums ({(filterOptions?.albums || []).length})</option>
           {(filterOptions?.albums || []).map((al) => (
@@ -145,8 +185,8 @@ export function SongsAndAlbumsPage({ filterOptions }) {
 
         <select
           aria-label="Filter by Product Type"
-          value={productType}
-          onChange={(e) => setProductType(e.target.value)}
+          value={draftFilters.productType}
+          onChange={(e) => updateDraft("productType", e.target.value)}
         >
           <option value="ALL">
             All Product Types ({(filterOptions?.productTypes || []).length})
@@ -158,12 +198,21 @@ export function SongsAndAlbumsPage({ filterOptions }) {
           ))}
         </select>
 
-        <button type="button" className="reset-btn" onClick={resetFilters}>
-          Reset
-        </button>
-      </div>
+        {hasPendingChanges && (
+          <span className="pending-filter-badge">Click GO to apply</span>
+        )}
 
-      {errorMsg && <div className="warning-banner">{errorMsg}</div>}
+        <FilterActionButtons
+          loading={loading}
+          canApply={hasPendingChanges}
+          canClear={canClearFilters}
+          onClear={resetFilters}
+        />
+      </form>
+
+      {(errorMsg || filterError) && (
+        <div className="warning-banner">{filterError || errorMsg}</div>
+      )}
 
       <div className="subtabs">
         <button
@@ -321,13 +370,23 @@ export function SongsAndAlbumsPage({ filterOptions }) {
   );
 }
 
-export function CountriesPage({ filterOptions }) {
-  const [country, setCountry] = useState("ALL");
-  const [monthNum, setMonthNum] = useState("ALL");
-  const [royaltyYear, setRoyaltyYear] = useState("ALL");
-  const [searchQuery, setSearchQuery] = useState("");
+const DEFAULT_COUNTRY_FILTERS = {
+  country: "ALL",
+  monthNum: "ALL",
+  royaltyYear: "ALL",
+  q: "",
+};
+
+export function CountriesPage({ filterOptions, initialScopedOptions }) {
+  const [draftFilters, setDraftFilters] = useState(() => ({
+    ...DEFAULT_COUNTRY_FILTERS,
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    ...DEFAULT_COUNTRY_FILTERS,
+  }));
+  const [filterError, setFilterError] = useState("");
   const [analytics, setAnalytics] = useState(null);
-  const [scopedOptions, setScopedOptions] = useState(null);
+  const [scopedOptions, setScopedOptions] = useState(initialScopedOptions || null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -338,14 +397,12 @@ export function CountriesPage({ filterOptions }) {
       setErrorMsg("");
       try {
         const res = await fetchRoyaltySummary({
-          country,
-          monthNum,
-          royaltyYear,
-          q: searchQuery,
+          ...appliedFilters,
+          includeCountryInSearch: true,
         });
         if (!active) return;
         setAnalytics(res.analytics);
-        setScopedOptions(res.scopedOptions || null);
+        if (res.scopedOptions) setScopedOptions(res.scopedOptions);
       } catch (err) {
         if (!active) return;
         setErrorMsg(err.message || "Unable to load country analytics.");
@@ -357,62 +414,138 @@ export function CountriesPage({ filterOptions }) {
     return () => {
       active = false;
     };
-  }, [country, monthNum, royaltyYear, searchQuery]);
+  }, [appliedFilters]);
 
+  const byCountryIndex =
+    (scopedOptions || initialScopedOptions)?.cascadeIndex?.byCountry || null;
   const availableCountries = filterOptions?.countries || [];
+
+  const draftCountryMeta =
+    draftFilters.country !== "ALL" ? byCountryIndex?.[draftFilters.country] || null : null;
   const availableMonths =
-    country !== "ALL"
-      ? scopedOptions?.countryMonths || []
+    draftFilters.country !== "ALL"
+      ? draftCountryMeta?.months || scopedOptions?.countryMonths || []
       : [];
   const availableYears =
-    country !== "ALL"
-      ? scopedOptions?.countryYears || []
+    draftFilters.country !== "ALL"
+      ? draftCountryMeta?.yearsByMonth?.[draftFilters.monthNum] ||
+        draftCountryMeta?.yearsByMonth?.ALL ||
+        scopedOptions?.countryYears ||
+        []
       : [];
 
-  // Default to latest single year once a country is selected (never leave "All Years" ambiguous)
-  useEffect(() => {
-    if (country !== "ALL" && availableYears.length > 0) {
-      if (royaltyYear === "ALL" || !availableYears.includes(royaltyYear)) {
-        setRoyaltyYear(availableYears[availableYears.length - 1]);
-      }
-    } else if (royaltyYear !== "ALL") {
-      setRoyaltyYear("ALL");
-    }
-  }, [country, royaltyYear, availableYears]);
+  const hasPendingChanges = useMemo(
+    () => !areFiltersEqual(draftFilters, appliedFilters),
+    [draftFilters, appliedFilters]
+  );
 
-  const handleCountryChange = (nextCountry) => {
-    setCountry(nextCountry);
-    setMonthNum("ALL");
-    setRoyaltyYear("ALL");
+  const canClearFilters = useMemo(
+    () =>
+      hasActiveFilters(draftFilters, DEFAULT_COUNTRY_FILTERS) ||
+      hasActiveFilters(appliedFilters, DEFAULT_COUNTRY_FILTERS),
+    [draftFilters, appliedFilters]
+  );
+
+  const handleDraftCountryChange = (nextCountry) => {
+    setFilterError("");
+    if (nextCountry === "ALL") {
+      setDraftFilters((prev) => ({
+        ...prev,
+        country: "ALL",
+        monthNum: "ALL",
+        royaltyYear: "ALL",
+      }));
+      return;
+    }
+    const nextYears = byCountryIndex?.[nextCountry]?.yearsByMonth?.ALL || [];
+    const nextYr = nextYears.length > 0 ? nextYears[nextYears.length - 1] : "ALL";
+    setDraftFilters((prev) => ({
+      ...prev,
+      country: nextCountry,
+      monthNum: "ALL",
+      royaltyYear: nextYr,
+    }));
   };
 
-  const handleMonthChange = (nextMonth) => {
-    setMonthNum(nextMonth);
-    setRoyaltyYear("ALL");
+  const handleDraftMonthChange = (nextMonth) => {
+    setFilterError("");
+    const nextYears =
+      draftCountryMeta?.yearsByMonth?.[nextMonth] ||
+      draftCountryMeta?.yearsByMonth?.ALL ||
+      [];
+    const nextYr = nextYears.includes(draftFilters.royaltyYear)
+      ? draftFilters.royaltyYear
+      : nextYears.length > 0
+      ? nextYears[nextYears.length - 1]
+      : "ALL";
+    setDraftFilters((prev) => ({
+      ...prev,
+      monthNum: nextMonth,
+      royaltyYear: nextYr,
+    }));
+  };
+
+  const handleGoSubmit = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    const check = validateFilterDraft(draftFilters);
+    if (!check.valid) {
+      setFilterError(check.error);
+      return;
+    }
+    const normalized = { ...check.filters };
+    if (normalized.country === "ALL") {
+      normalized.monthNum = "ALL";
+      normalized.royaltyYear = "ALL";
+    } else if (availableYears.length > 0 && !availableYears.includes(normalized.royaltyYear)) {
+      normalized.royaltyYear = availableYears[availableYears.length - 1];
+    }
+    setFilterError("");
+    if (areFiltersEqual(normalized, appliedFilters)) return;
+    setDraftFilters(normalized);
+    setAppliedFilters(normalized);
+  };
+
+  const resetFilters = () => {
+    setFilterError("");
+    setDraftFilters({ ...DEFAULT_COUNTRY_FILTERS });
+    setAppliedFilters({ ...DEFAULT_COUNTRY_FILTERS });
   };
 
   const byCountry = analytics?.byCountry || [];
   const byTrack = analytics?.byTrack || [];
+  const byDsp = analytics?.byDsp || [];
   const byRoyaltyMonth = analytics?.byRoyaltyMonth || [];
   const topByRoyalty = byCountry[0];
 
+  const appliedCountry = appliedFilters.country;
+  const appliedMonthNum = appliedFilters.monthNum;
+  const appliedYear = appliedFilters.royaltyYear;
+
+  const appliedMonthsForLabel =
+    appliedCountry !== "ALL"
+      ? byCountryIndex?.[appliedCountry]?.months || availableMonths
+      : [];
+
   const selectedCountryName =
-    country !== "ALL" ? getCountryDisplayName(country) || country : "All Countries";
+    appliedCountry !== "ALL"
+      ? getCountryDisplayName(appliedCountry) || appliedCountry
+      : "All Countries";
   const selectedMonthLabel =
-    monthNum !== "ALL"
-      ? availableMonths.find((m) => m.value === monthNum)?.label || `Month ${monthNum}`
+    appliedMonthNum !== "ALL"
+      ? appliedMonthsForLabel.find((m) => m.value === appliedMonthNum)?.label ||
+        `Month ${appliedMonthNum}`
       : "";
   const selectionLabel = [
     selectedCountryName,
     selectedMonthLabel || null,
-    royaltyYear !== "ALL" ? royaltyYear : null,
+    appliedYear !== "ALL" ? appliedYear : null,
   ]
     .filter(Boolean)
     .join(" · ");
 
   // Chart data: when a specific country is chosen, plot monthly trend (if present) or top songs in that country; otherwise compare countries
   const chartMode =
-    country !== "ALL"
+    appliedCountry !== "ALL"
       ? byRoyaltyMonth.length > 1
         ? "monthly"
         : "songs"
@@ -449,16 +582,16 @@ export function CountriesPage({ filterOptions }) {
 
   return (
     <div className="user-page-stack">
-      {/* Guided Country -> Month -> Year Selection Controls */}
-      <div className="panel report-controls-card">
+      {/* Guided Country -> Month -> Year Selection Controls (applies on GO) */}
+      <form className="panel report-controls-card" onSubmit={handleGoSubmit}>
         <div className="report-controls-left" style={{ flexWrap: "wrap", width: "100%" }}>
           <div className="control-group">
             <label htmlFor="country-step-select">1. Select Country</label>
             <select
               id="country-step-select"
               aria-label="1. Select Country"
-              value={country}
-              onChange={(e) => handleCountryChange(e.target.value)}
+              value={draftFilters.country}
+              onChange={(e) => handleDraftCountryChange(e.target.value)}
             >
               <option value="ALL">All Countries ({availableCountries.length})</option>
               {availableCountries.map((c) => {
@@ -477,12 +610,12 @@ export function CountriesPage({ filterOptions }) {
             <select
               id="country-month-select"
               aria-label="2. Select Month"
-              value={monthNum}
-              disabled={country === "ALL" || availableMonths.length === 0}
-              onChange={(e) => handleMonthChange(e.target.value)}
+              value={draftFilters.monthNum}
+              disabled={draftFilters.country === "ALL" || availableMonths.length === 0}
+              onChange={(e) => handleDraftMonthChange(e.target.value)}
             >
               <option value="ALL">
-                {country === "ALL"
+                {draftFilters.country === "ALL"
                   ? "Select a country first"
                   : availableMonths.length === 0
                   ? "No monthly dates in dataset"
@@ -502,16 +635,20 @@ export function CountriesPage({ filterOptions }) {
               id="country-year-select"
               aria-label="3. Select Year"
               value={
-                country !== "ALL" && availableYears.includes(royaltyYear)
-                  ? royaltyYear
+                draftFilters.country !== "ALL" &&
+                availableYears.includes(draftFilters.royaltyYear)
+                  ? draftFilters.royaltyYear
                   : availableYears[availableYears.length - 1] || "ALL"
               }
-              disabled={country === "ALL" || availableYears.length === 0}
-              onChange={(e) => setRoyaltyYear(e.target.value)}
+              disabled={draftFilters.country === "ALL" || availableYears.length === 0}
+              onChange={(e) => {
+                setFilterError("");
+                setDraftFilters((prev) => ({ ...prev, royaltyYear: e.target.value }));
+              }}
             >
-              {country === "ALL" || availableYears.length === 0 ? (
+              {draftFilters.country === "ALL" || availableYears.length === 0 ? (
                 <option value="ALL">
-                  {country === "ALL"
+                  {draftFilters.country === "ALL"
                     ? "Select a country first"
                     : "No year dates in dataset"}
                 </option>
@@ -533,34 +670,35 @@ export function CountriesPage({ filterOptions }) {
                 id="country-song-search"
                 aria-label="Search country or song"
                 placeholder="Search song, artist, or country..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                value={draftFilters.q}
+                onChange={(e) => {
+                  setFilterError("");
+                  setDraftFilters((prev) => ({ ...prev, q: e.target.value }));
+                }}
               />
             </div>
           </div>
 
-          <button
-            type="button"
-            className="reset-btn"
-            onClick={() => {
-              setCountry("ALL");
-              setMonthNum("ALL");
-              setRoyaltyYear("ALL");
-              setSearchQuery("");
-            }}
-          >
-            Reset
-          </button>
+          {hasPendingChanges && (
+            <span className="pending-filter-badge">Click GO to apply</span>
+          )}
+
+          <FilterActionButtons
+            loading={loading}
+            canApply={hasPendingChanges}
+            canClear={canClearFilters}
+            onClear={resetFilters}
+          />
         </div>
 
-        {/* Clickable Country Chips showing available markets */}
+        {/* Clickable Country Chips showing available markets (updates draft; click GO to load) */}
         {availableCountries.length > 0 && (
           <div className="chip-wrap" style={{ width: "100%", marginTop: 10 }}>
             <button
               type="button"
-              className={`type-pill ${country === "ALL" ? "active-chip" : "neutral"}`}
+              className={`type-pill ${draftFilters.country === "ALL" ? "active-chip" : "neutral"}`}
               style={{ cursor: "pointer", border: "none" }}
-              onClick={() => handleCountryChange("ALL")}
+              onClick={() => handleDraftCountryChange("ALL")}
             >
               All Countries ({availableCountries.length})
             </button>
@@ -570,9 +708,9 @@ export function CountriesPage({ filterOptions }) {
                 <button
                   key={c}
                   type="button"
-                  className={`type-pill ${country === c ? "active-chip" : "neutral"}`}
+                  className={`type-pill ${draftFilters.country === c ? "active-chip" : "neutral"}`}
                   style={{ cursor: "pointer", border: "none" }}
-                  onClick={() => handleCountryChange(c)}
+                  onClick={() => handleDraftCountryChange(c)}
                 >
                   {region && region !== c ? `${region} (${c})` : c}
                 </button>
@@ -580,7 +718,7 @@ export function CountriesPage({ filterOptions }) {
             })}
           </div>
         )}
-      </div>
+      </form>
 
       {/* 3 Simple Result Summary Cards for Selection */}
       <div className="user-stats-grid-3">
@@ -602,12 +740,12 @@ export function CountriesPage({ filterOptions }) {
           subtitle="Total streams for current selection"
         />
         <SimpleStatCard
-          title={country === "ALL" ? "Countries Reached" : "Songs in Selection"}
-          value={formatCount(country === "ALL" ? byCountry.length : byTrack.length)}
+          title={appliedCountry === "ALL" ? "Countries Reached" : "Songs in Selection"}
+          value={formatCount(appliedCountry === "ALL" ? byCountry.length : byTrack.length)}
           icon={Globe2}
           variant="blue"
           subtitle={
-            country === "ALL"
+            appliedCountry === "ALL"
               ? topByRoyalty
                 ? `Top market: ${topByRoyalty.name || topByRoyalty.code} (${topByRoyalty.sharePct.toFixed(1)}%)`
                 : "Markets in your account"
@@ -616,7 +754,9 @@ export function CountriesPage({ filterOptions }) {
         />
       </div>
 
-      {errorMsg && <div className="warning-banner">{errorMsg}</div>}
+      {(errorMsg || filterError) && (
+        <div className="warning-banner">{filterError || errorMsg}</div>
+      )}
 
       {/* Simple Selection Chart */}
       <section className="panel chart-panel">
@@ -711,53 +851,117 @@ export function CountriesPage({ filterOptions }) {
         )}
       </section>
 
-      {/* Song-wise Breakdown for Selected Country -> Month -> Year */}
-      <BreakdownTable
-        title={`Song-wise Breakdown — ${selectionLabel}`}
-        subtitle="Songs earning streams and royalties for the selected country, month, and year."
-        rows={byTrack}
-        getRowKey={(r) => `${r.isrc}-${r.song}`}
-        searchPlaceholder="Search song or artist..."
-        pageSizeDefault={15}
-        columns={[
-          {
-            key: "song",
-            label: "Song",
-            sortType: "string",
-            render: (r) => (
-              <div>
-                <b>{r.song}</b>
-                <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
+      {/* Song-wise & Platform-wise Breakdowns for Selected Country -> Month -> Year */}
+      <div className="user-tables-split">
+        <BreakdownTable
+          title={`Song-wise Breakdown — ${selectionLabel}`}
+          subtitle="Songs earning streams and royalties for the selected country, month, and year."
+          rows={byTrack}
+          getRowKey={(r) => `${r.isrc}-${r.song}`}
+          searchPlaceholder="Search song or artist..."
+          pageSizeDefault={15}
+          columns={[
+            {
+              key: "song",
+              label: "Song",
+              sortType: "string",
+              render: (r) => (
+                <div>
+                  <b>{r.song}</b>
+                  <div className="sub-text">{formatCommaSeparatedNames(r.artists)}</div>
+                </div>
+              ),
+            },
+            { key: "album", label: "Album", sortType: "string" },
+            {
+              key: "streams",
+              label: "Streams",
+              sortType: "number",
+              render: (r) => formatCount(r.streams),
+            },
+            {
+              key: "royaltyScaled",
+              label: "Royalty Amount",
+              sortType: "bigint",
+              render: (r) => (
+                <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
+              ),
+            },
+            {
+              key: "sharePct",
+              label: "Share %",
+              sortType: "number",
+              render: (r) => `${r.sharePct.toFixed(1)}%`,
+            },
+          ]}
+        />
+
+        {byDsp.length > 0 ? (
+          <BreakdownTable
+            title={`Platform-wise Breakdown — ${selectionLabel}`}
+            subtitle="Streaming platforms earning royalties for this country selection."
+            rows={byDsp}
+            getRowKey={(r) => r.platform}
+            searchPlaceholder="Search platform..."
+            pageSizeDefault={15}
+            columns={[
+              {
+                key: "platform",
+                label: "Platform",
+                sortType: "string",
+                render: (r) => <b>{r.platform}</b>,
+              },
+              {
+                key: "uniqueTracks",
+                label: "Songs",
+                sortType: "number",
+                render: (r) => formatCount(r.uniqueTracks ?? 0),
+              },
+              {
+                key: "streams",
+                label: "Streams",
+                sortType: "number",
+                render: (r) => formatCount(r.streams),
+              },
+              {
+                key: "royaltyScaled",
+                label: "Royalty Amount",
+                sortType: "bigint",
+                render: (r) => (
+                  <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
+                ),
+              },
+              {
+                key: "sharePct",
+                label: "Share %",
+                sortType: "number",
+                render: (r) => `${r.sharePct.toFixed(1)}%`,
+              },
+            ]}
+          />
+        ) : (
+          <section className="panel report-panel">
+            <div className="tkd-panel-head">
+              <div className="tkd-head-left">
+                <div className="tkd-icon-badge blue">
+                  <Radio size={20} />
+                </div>
+                <div className="tkd-head-titles">
+                  <h2>Platform-wise Breakdown — {selectionLabel}</h2>
+                  <p>Streaming platforms earning royalties for this country selection.</p>
+                </div>
               </div>
-            ),
-          },
-          { key: "album", label: "Album", sortType: "string" },
-          {
-            key: "streams",
-            label: "Streams",
-            sortType: "number",
-            render: (r) => formatCount(r.streams),
-          },
-          {
-            key: "royaltyScaled",
-            label: "Royalty Amount",
-            sortType: "bigint",
-            render: (r) => (
-              <b>{formatScaledDecimal(r.royaltyScaled, { minDecimals: 2, maxDecimals: 6 })}</b>
-            ),
-          },
-          {
-            key: "sharePct",
-            label: "Share %",
-            sortType: "number",
-            render: (r) => `${r.sharePct.toFixed(1)}%`,
-          },
-        ]}
-      />
+            </div>
+            <div className="empty">
+              Platform breakdown will appear when `DSP (Platform)` values are populated in the dataset.
+            </div>
+          </section>
+        )}
+      </div>
 
       <BreakdownTable
         title="Country-wise Streams & Royalties"
-        subtitle="Click any country row or pill above to drill down by Month and Year."
+        subtitle="Select a country pill or dropdown above and click GO to drill down by Month and Year."
         rows={byCountry}
         getRowKey={(r) => r.code}
         searchPlaceholder="Search country..."
@@ -806,6 +1010,12 @@ export function CountriesPage({ filterOptions }) {
   );
 }
 
+const DEFAULT_STMT_FILTERS = {
+  artist: "ALL",
+  song: "ALL",
+  dspPlatform: "ALL",
+};
+
 export function DownloadsReportsPage({
   authorizedCount,
   filterOptions,
@@ -818,12 +1028,23 @@ export function DownloadsReportsPage({
   const [monthPick, setMonthPick] = useState("");
   const [yearPick, setYearPick] = useState("");
 
-  // Custom filtered statement state
-  const [stmtCountry, setStmtCountry] = useState("ALL");
-  const [stmtSong, setStmtSong] = useState("ALL");
-  const [stmtArtist, setStmtArtist] = useState("ALL");
-  const [stmtPlatform, setStmtPlatform] = useState("ALL");
+  // Custom filtered statement state (Country removed; Draft vs Applied with GO + CLEAR)
+  const [draftStmt, setDraftStmt] = useState(() => ({ ...DEFAULT_STMT_FILTERS }));
+  const [appliedStmt, setAppliedStmt] = useState(() => ({ ...DEFAULT_STMT_FILTERS }));
+  const [stmtLoading, setStmtLoading] = useState(false);
   const [stmtMatchCount, setStmtMatchCount] = useState(authorizedCount);
+
+  const hasPendingStmtChanges = useMemo(
+    () => !areFiltersEqual(draftStmt, appliedStmt),
+    [draftStmt, appliedStmt]
+  );
+
+  const canClearStmtFilters = useMemo(
+    () =>
+      hasActiveFilters(draftStmt, DEFAULT_STMT_FILTERS) ||
+      hasActiveFilters(appliedStmt, DEFAULT_STMT_FILTERS),
+    [draftStmt, appliedStmt]
+  );
 
   useEffect(() => {
     let active = true;
@@ -846,26 +1067,29 @@ export function DownloadsReportsPage({
 
   useEffect(() => {
     let active = true;
-    fetchRoyaltySummary({
-      country: stmtCountry,
-      song: stmtSong,
-      artist: stmtArtist,
-      dspPlatform: stmtPlatform,
-    })
+    setStmtLoading(true);
+    fetchRoyaltySummary(appliedStmt)
       .then((res) => {
         if (active) setStmtMatchCount(res.matchedCount || 0);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setStmtLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [stmtCountry, stmtSong, stmtArtist, stmtPlatform]);
+  }, [appliedStmt]);
 
-  const stmtFilters = {
-    country: stmtCountry,
-    song: stmtSong,
-    artist: stmtArtist,
-    dspPlatform: stmtPlatform,
+  const handleStmtGo = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (stmtLoading || !hasPendingStmtChanges) return;
+    setAppliedStmt({ ...draftStmt });
+  };
+
+  const handleStmtClear = () => {
+    setDraftStmt({ ...DEFAULT_STMT_FILTERS });
+    setAppliedStmt({ ...DEFAULT_STMT_FILTERS });
   };
 
   const hasPeriods = Boolean(periodData?.hasReportingPeriod);
@@ -925,7 +1149,7 @@ export function DownloadsReportsPage({
           </div>
         </section>
 
-        {/* Card 2: Filtered Royalty Statement */}
+        {/* Card 2: Filtered Royalty Statement (Country filter removed; GO + CLEAR required) */}
         <section className="panel report-panel download-tile">
           <div className="tkd-panel-head">
             <div className="tkd-head-left">
@@ -934,81 +1158,92 @@ export function DownloadsReportsPage({
               </div>
               <div className="tkd-head-titles">
                 <h2>Filtered Royalty Statement</h2>
-                <p>Choose specific filters before exporting ({formatCount(stmtMatchCount)} records).</p>
+                <p>
+                  Select filters, click GO, and export ({formatCount(stmtMatchCount)} matching
+                  records).
+                </p>
               </div>
             </div>
           </div>
 
-          <div className="inline-filter-stack">
-            <select
-              aria-label="Statement Country filter"
-              value={stmtCountry}
-              onChange={(e) => setStmtCountry(e.target.value)}
-            >
-              <option value="ALL">All Countries</option>
-              {(filterOptions?.countries || []).map((c) => (
-                <option key={c} value={c}>
-                  {getCountryDisplayName(c)} ({c})
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Statement Artist filter"
-              value={stmtArtist}
-              onChange={(e) => setStmtArtist(e.target.value)}
-            >
-              <option value="ALL">All Artists</option>
-              {(filterOptions?.artists || []).map((a) => (
-                <option key={a} value={a}>
-                  {a}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Statement Song filter"
-              value={stmtSong}
-              onChange={(e) => setStmtSong(e.target.value)}
-            >
-              <option value="ALL">All Songs</option>
-              {(filterOptions?.songs || []).map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-
-            {availablePlatforms.length > 0 && (
+          <form onSubmit={handleStmtGo} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="inline-filter-stack">
               <select
-                aria-label="Statement Platform filter"
-                value={stmtPlatform}
-                onChange={(e) => setStmtPlatform(e.target.value)}
+                aria-label="Statement Artist filter"
+                value={draftStmt.artist}
+                onChange={(e) =>
+                  setDraftStmt((prev) => ({ ...prev, artist: e.target.value }))
+                }
               >
-                <option value="ALL">All Platforms</option>
-                {availablePlatforms.map((plat) => (
-                  <option key={plat} value={plat}>
-                    {plat}
+                <option value="ALL">All Artists</option>
+                {(filterOptions?.artists || []).map((a) => (
+                  <option key={a} value={a}>
+                    {formatCommaSeparatedNames(a)}
                   </option>
                 ))}
               </select>
-            )}
-          </div>
+
+              <select
+                aria-label="Statement Song filter"
+                value={draftStmt.song}
+                onChange={(e) =>
+                  setDraftStmt((prev) => ({ ...prev, song: e.target.value }))
+                }
+              >
+                <option value="ALL">All Songs</option>
+                {(filterOptions?.songs || []).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+
+              {availablePlatforms.length > 0 && (
+                <select
+                  aria-label="Statement Platform filter"
+                  value={draftStmt.dspPlatform}
+                  onChange={(e) =>
+                    setDraftStmt((prev) => ({ ...prev, dspPlatform: e.target.value }))
+                  }
+                >
+                  <option value="ALL">All Platforms</option>
+                  {availablePlatforms.map((plat) => (
+                    <option key={plat} value={plat}>
+                      {plat}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              {hasPendingStmtChanges && (
+                <span className="pending-filter-badge">Click GO to apply</span>
+              )}
+              <FilterActionButtons
+                compact
+                loading={stmtLoading}
+                canApply={hasPendingStmtChanges}
+                canClear={canClearStmtFilters}
+                onClear={handleStmtClear}
+              />
+            </div>
+          </form>
 
           <div className="download-btn-row">
             <button
               type="button"
               className="primary-btn"
-              disabled={stmtMatchCount === 0 || exportBusy}
-              onClick={() => onDownloadExcel(stmtFilters, "TKD_Filtered_Statement.xlsx")}
+              disabled={stmtMatchCount === 0 || exportBusy || stmtLoading}
+              onClick={() => onDownloadExcel(appliedStmt, "TKD_Filtered_Statement.xlsx")}
             >
               <ArrowDownToLine size={15} /> {exportBusy ? "Preparing..." : "Export Filtered Excel"}
             </button>
             <button
               type="button"
               className="secondary-btn"
-              disabled={stmtMatchCount === 0}
-              onClick={() => onDownloadCsv(stmtFilters, "TKD_Filtered_Statement.csv")}
+              disabled={stmtMatchCount === 0 || stmtLoading}
+              onClick={() => onDownloadCsv(appliedStmt, "TKD_Filtered_Statement.csv")}
             >
               <ArrowDownToLine size={15} /> Export CSV
             </button>

@@ -19,13 +19,15 @@ import {
   updateAdminUser,
 } from "../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../utils/decimal";
+import FilterActionButtons from "./FilterActionButtons";
 
 export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [noticeMsg, setNoticeMsg] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [draftSearch, setDraftSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
 
   // Create user form state
   const [newEmail, setNewEmail] = useState("");
@@ -40,7 +42,8 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
   const [editingUser, setEditingUser] = useState(null);
   const [editMappedIds, setEditMappedIds] = useState([]);
   const [editAllowShared, setEditAllowShared] = useState(false);
-  const [mapFilter, setMapFilter] = useState("");
+  const [draftMapFilter, setDraftMapFilter] = useState("");
+  const [appliedMapFilter, setAppliedMapFilter] = useState("");
 
   // Individual user analytics modal
   const [inspectedAnalytics, setInspectedAnalytics] = useState(null);
@@ -72,7 +75,7 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
   );
   const filteredUsers = useMemo(() => {
     const users = data?.users || [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = appliedSearch.trim().toLowerCase();
     if (!q) return users;
     return users.filter((u) =>
       [u.email, u.displayName, u.role, u.status, ...(u.mappedUserIds || [])]
@@ -80,7 +83,7 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
         .toLowerCase()
         .includes(q)
     );
-  }, [data, searchQuery]);
+  }, [data, appliedSearch]);
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -139,7 +142,8 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
     setEditingUser(u);
     setEditMappedIds([...(u.mappedUserIds || [])]);
     setEditAllowShared(false);
-    setMapFilter("");
+    setDraftMapFilter("");
+    setAppliedMapFilter("");
   };
 
   const handleSaveMappings = async () => {
@@ -243,14 +247,33 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
               </p>
             </div>
           </div>
-          <div className="searchbox">
-            <Search size={15} />
-            <input
-              placeholder="Search accounts or mapped User IDs..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+          <form
+            className="table-search-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (draftSearch.trim() === appliedSearch.trim()) return;
+              setAppliedSearch(draftSearch.trim());
+            }}
+          >
+            <div className="searchbox">
+              <Search size={15} />
+              <input
+                aria-label="Search accounts or mapped User IDs"
+                placeholder="Search accounts or mapped User IDs..."
+                value={draftSearch}
+                onChange={(e) => setDraftSearch(e.target.value)}
+              />
+            </div>
+            <FilterActionButtons
+              compact
+              canApply={draftSearch.trim() !== appliedSearch.trim()}
+              canClear={Boolean(draftSearch.trim() || appliedSearch.trim())}
+              onClear={() => {
+                setDraftSearch("");
+                setAppliedSearch("");
+              }}
             />
-          </div>
+          </form>
         </div>
 
         <div className="table-scroll">
@@ -609,18 +632,38 @@ export default function AdminUsersPanel({ datasetMeta, onMappingChanged }) {
                 <X size={18} />
               </button>
             </div>
-            <div className="searchbox" style={{ marginBottom: 10 }}>
-              <Search size={14} />
-              <input
-                placeholder="Filter metadata User IDs..."
-                value={mapFilter}
-                onChange={(e) => setMapFilter(e.target.value)}
+            <form
+              className="table-search-form"
+              style={{ marginBottom: 10 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (draftMapFilter.trim() === appliedMapFilter.trim()) return;
+                setAppliedMapFilter(draftMapFilter.trim());
+              }}
+            >
+              <div className="searchbox">
+                <Search size={14} />
+                <input
+                  aria-label="Filter metadata User IDs"
+                  placeholder="Filter metadata User IDs..."
+                  value={draftMapFilter}
+                  onChange={(e) => setDraftMapFilter(e.target.value)}
+                />
+              </div>
+              <FilterActionButtons
+                compact
+                canApply={draftMapFilter.trim() !== appliedMapFilter.trim()}
+                canClear={Boolean(draftMapFilter.trim() || appliedMapFilter.trim())}
+                onClear={() => {
+                  setDraftMapFilter("");
+                  setAppliedMapFilter("");
+                }}
               />
-            </div>
+            </form>
             <div className="mapping-checklist">
               {allUserIds
                 .filter((u) =>
-                  u.metadataUserId.toLowerCase().includes(mapFilter.trim().toLowerCase())
+                  u.metadataUserId.toLowerCase().includes(appliedMapFilter.trim().toLowerCase())
                 )
                 .map((item) => {
                   const checked = editMappedIds.includes(item.metadataUserId);

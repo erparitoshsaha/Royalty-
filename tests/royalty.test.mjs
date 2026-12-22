@@ -1882,3 +1882,133 @@ test("Auto-loads Synthetic Test CSV (2,520 rows) by default on fresh boots and V
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Enforces GO/CLEAR draft filter separation, scoped cascadeIndex, and removes Country filters from general panels while preserving Countries page", async () => {
+  const synthText = fs.readFileSync(
+    path.join(ROOT, "public", "TKD_Synthetic_Test_Metadata.csv"),
+    "utf8"
+  );
+  const parsed = await parseAndValidateFile(
+    makeFileMock("TKD_Synthetic_Test_Metadata.csv", synthText),
+    [],
+    "replace"
+  );
+
+  // 1. General free-text search must NOT implicitly match Country names/codes unless includeCountryInSearch is true
+  const s1Rows = parsed.validRecords.filter((r) => r.userId === "SYN-USR-101");
+  const generalIndiaSearch = filterTransactions(s1Rows, { q: "India" });
+  assert.equal(
+    generalIndiaSearch.length,
+    0,
+    "General search q='India' must not match records solely by Country"
+  );
+  const countriesPageIndiaSearch = filterTransactions(s1Rows, {
+    q: "India",
+    includeCountryInSearch: true,
+  });
+  assert.equal(
+    countriesPageIndiaSearch.length,
+    s1Rows.filter((r) => r.country === "IN").length,
+    "Countries page search with includeCountryInSearch=true must match country names"
+  );
+
+  // 2. Backend summary returns scoped cascadeIndex so Countries & Platforms can update dropdown options without premature data fetches
+  const tmpDir = fs.mkdtempSync(path.join(ROOT, ".tmp-ux-"));
+  try {
+    const handler = createRoyaltyApiMiddleware({
+      storeFilePath: path.join(tmpDir, "ux-store.json"),
+    });
+    function invoke({ url, method = "GET", headers = {}, body }) {
+      return new Promise((resolve, reject) => {
+        const chunks = [];
+        const res = {
+          statusCode: 200,
+          headers: {},
+          setHeader(k, v) {
+            this.headers[k.toLowerCase()] = v;
+          },
+          end(data) {
+            if (data) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+            const text = Buffer.concat(chunks).toString("utf8");
+            let json = null;
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+            resolve({ status: this.statusCode, headers: this.headers, text, json });
+          },
+        };
+        handler(
+          { url, method, headers: { host: "localhost:5180", ...headers }, body, on() {} },
+          res,
+          reject
+        );
+      });
+    }
+
+    const loginS1 = await invoke({
+      url: "/api/auth/login",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: { identifier: "synth1@tkd.test", password: "UserDemo#2026" },
+    });
+    assert.equal(loginS1.status, 200);
+    const s1Cookie = String(loginS1.headers["set-cookie"] || "").split(";")[0];
+
+    const summaryRes = await invoke({
+      url: "/api/royalty/summary",
+      headers: { cookie: s1Cookie },
+    });
+    assert.equal(summaryRes.status, 200);
+    assert.equal(summaryRes.json.authorizedCount, 504);
+    const idx = summaryRes.json.scopedOptions?.cascadeIndex;
+    assert.ok(idx?.byCountry?.JP, "cascadeIndex.byCountry.JP must exist");
+    assert.deepEqual(
+      idx.byCountry.JP.months.map((m) => m.monthNum),
+      [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    );
+    assert.deepEqual(idx.byCountry.JP.yearsByMonth.ALL, ["2026"]);
+    assert.ok(idx?.byPlatform?.Spotify, "cascadeIndex.byPlatform.Spotify must exist");
+    assert.deepEqual(idx.byPlatform.Spotify.yearsByMonth.ALL, ["2024", "2025", "2026"]);
+
+    // Cross-user isolation remains enforced
+    const forbidden = await invoke({
+      url: "/api/royalty/summary?userId=SYN-USR-102",
+      headers: { cookie: s1Cookie },
+    });
+    assert.equal(forbidden.status, 403);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. Verify Country filter controls are absent from general panels and FilterActionButtons GO/CLEAR is integrated
+  const filesWithoutCountryFilter = [
+    path.join(ROOT, "src", "App.jsx"),
+    path.join(ROOT, "src", "components", "user", "MyRoyaltiesPage.jsx"),
+    path.join(ROOT, "src", "components", "user", "PlatformsPage.jsx"),
+    path.join(ROOT, "src", "components", "user", "PeriodReportsPages.jsx"),
+    path.join(ROOT, "src", "components", "TransactionTable.jsx"),
+  ];
+  for (const filePath of filesWithoutCountryFilter) {
+    const src = fs.readFileSync(filePath, "utf8");
+    assert.doesNotMatch(
+      src,
+      /Filter by Country|Select Country|Statement Country filter/,
+      `${path.basename(filePath)} must not contain a Country filter control`
+    );
+    assert.match(
+      src,
+      /FilterActionButtons/,
+      `${path.basename(filePath)} must use GO/CLEAR FilterActionButtons`
+    );
+  }
+
+  const catalogSrc = fs.readFileSync(
+    path.join(ROOT, "src", "components", "user", "CatalogCountriesDownloadsPages.jsx"),
+    "utf8"
+  );
+  assert.doesNotMatch(catalogSrc, /Statement Country filter|stmtCountry/);
+  assert.match(catalogSrc, /aria-label="1\. Select Country"/);
+  assert.match(catalogSrc, /Platform-wise Breakdown/);
+});

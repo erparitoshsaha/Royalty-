@@ -20,6 +20,7 @@ import {
   YAxis,
 } from "recharts";
 import BreakdownTable from "../BreakdownTable";
+import FilterActionButtons from "../FilterActionButtons";
 import { fetchPeriodAnalytics } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
 import { formatCommaSeparatedNames } from "../../utils/analytics";
@@ -36,8 +37,10 @@ export function MonthlyReportsPage({
   onDownloadCsv,
   exportBusy,
 }) {
-  const [selectedYear, setSelectedYear] = useState("");
-  const [selectedPeriod, setSelectedPeriod] = useState("");
+  const [defaultSelection, setDefaultSelection] = useState({ year: "", period: "" });
+  const [draftYear, setDraftYear] = useState("");
+  const [draftPeriod, setDraftPeriod] = useState("");
+  const [requestedSelection, setRequestedSelection] = useState(null);
   const [periodData, setPeriodData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -50,20 +53,22 @@ export function MonthlyReportsPage({
       try {
         const res = await fetchPeriodAnalytics({
           mode: "monthly",
-          monthYear: selectedYear || "ALL",
-          period: selectedPeriod,
+          monthYear: requestedSelection?.year || "ALL",
+          period: requestedSelection?.period || "",
         });
         if (!active) return;
         setPeriodData(res);
-        const defaultYr =
+        const resolvedYr =
           res.monthly?.selectedPeriod?.year ||
           res.availableYears?.[res.availableYears.length - 1] ||
           "";
-        if (!selectedYear && defaultYr) {
-          setSelectedYear(defaultYr);
-        }
-        if (res.monthly?.selectedPeriod?.periodKey && !selectedPeriod) {
-          setSelectedPeriod(res.monthly.selectedPeriod.periodKey);
+        const resolvedPeriod = res.monthly?.selectedPeriod?.periodKey || "";
+        if (!requestedSelection && resolvedYr) {
+          setDefaultSelection((prev) =>
+            prev.year ? prev : { year: resolvedYr, period: resolvedPeriod }
+          );
+          setDraftYear((prev) => prev || resolvedYr);
+          setDraftPeriod((prev) => prev || resolvedPeriod);
         }
       } catch (err) {
         if (!active) return;
@@ -76,7 +81,7 @@ export function MonthlyReportsPage({
     return () => {
       active = false;
     };
-  }, [selectedYear, selectedPeriod]);
+  }, [requestedSelection]);
 
   if (loading && !periodData) {
     return (
@@ -102,23 +107,71 @@ export function MonthlyReportsPage({
   }
 
   const { availableYears = [], availableMonths = [], monthly } = periodData;
-  const activeYear =
-    selectedYear ||
+  const currentDraftYear =
+    draftYear ||
     monthly.selectedPeriod?.year ||
     availableYears[availableYears.length - 1] ||
     "ALL";
-  const activeMonthsList =
-    activeYear === "ALL"
+  const draftMonthsForYear =
+    currentDraftYear === "ALL"
       ? availableMonths
-      : availableMonths.filter((m) => m.year === activeYear);
-  const monthOptions = activeMonthsList.length > 0 ? activeMonthsList : availableMonths;
+      : availableMonths.filter((m) => m.year === currentDraftYear);
+  const monthOptions = draftMonthsForYear.length > 0 ? draftMonthsForYear : availableMonths;
+  const currentDraftPeriod = monthOptions.some((m) => m.periodKey === draftPeriod)
+    ? draftPeriod
+    : monthOptions[monthOptions.length - 1]?.periodKey || "";
+
   const activeKey = monthly.selectedPeriod?.periodKey || "";
   const activeLabel = monthly.selectedPeriod?.label || activeKey;
+  const activeYearApplied = monthly.selectedPeriod?.year || "";
   const mAnalytics = monthly.analytics;
   const comp = monthly.comparison;
 
+  const hasPendingMonthly =
+    currentDraftYear !== activeYearApplied || currentDraftPeriod !== activeKey;
+  const canClearMonthly =
+    hasPendingMonthly ||
+    Boolean(
+      defaultSelection.year &&
+        (activeYearApplied !== defaultSelection.year ||
+          activeKey !== defaultSelection.period)
+    );
+
+  const handleDraftYearChange = (nextYear) => {
+    setDraftYear(nextYear);
+    const matching = availableMonths.filter((m) => m.year === nextYear);
+    const fallbackPeriod =
+      matching[matching.length - 1]?.periodKey ||
+      availableMonths[availableMonths.length - 1]?.periodKey ||
+      "";
+    setDraftPeriod(fallbackPeriod);
+  };
+
+  const handleMonthlyGo = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (loading || !hasPendingMonthly) return;
+    setDraftYear(currentDraftYear);
+    setDraftPeriod(currentDraftPeriod);
+    setRequestedSelection({ year: currentDraftYear, period: currentDraftPeriod });
+  };
+
+  const handleMonthlyClear = () => {
+    const defYr =
+      defaultSelection.year || availableYears[availableYears.length - 1] || "";
+    const defPr =
+      defaultSelection.period ||
+      availableMonths[availableMonths.length - 1]?.periodKey ||
+      "";
+    setDraftYear(defYr);
+    setDraftPeriod(defPr);
+    if (activeYearApplied !== defYr || activeKey !== defPr) {
+      setRequestedSelection({ year: defYr, period: defPr });
+    }
+  };
+
   const trendChartData = (monthly.trend || []).map((m) => ({
     periodKey: m.periodKey,
+    year: m.year,
     name: m.shortLabel || m.month,
     fullName: m.label || m.month,
     royalty: m.royaltyNum,
@@ -129,18 +182,15 @@ export function MonthlyReportsPage({
 
   return (
     <div className="user-page-stack">
-      {/* Month & Year Selector + Downloads */}
+      {/* Month & Year Selector (applies on GO) + Downloads */}
       <div className="panel report-controls-card">
-        <div className="report-controls-left">
+        <form className="report-controls-left" onSubmit={handleMonthlyGo}>
           <div className="control-group">
             <label htmlFor="monthly-year-select">Year</label>
             <select
               id="monthly-year-select"
-              value={activeYear}
-              onChange={(e) => {
-                setSelectedYear(e.target.value);
-                setSelectedPeriod("");
-              }}
+              value={currentDraftYear}
+              onChange={(e) => handleDraftYearChange(e.target.value)}
             >
               {availableYears.length > 0 ? (
                 availableYears.map((yr) => (
@@ -158,8 +208,8 @@ export function MonthlyReportsPage({
             <label htmlFor="monthly-period-select">Month</label>
             <select
               id="monthly-period-select"
-              value={activeKey}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
+              value={currentDraftPeriod}
+              onChange={(e) => setDraftPeriod(e.target.value)}
             >
               {monthOptions.map((mo) => (
                 <option key={mo.periodKey} value={mo.periodKey}>
@@ -168,7 +218,18 @@ export function MonthlyReportsPage({
               ))}
             </select>
           </div>
-        </div>
+
+          {hasPendingMonthly && (
+            <span className="pending-filter-badge">Click GO to apply</span>
+          )}
+
+          <FilterActionButtons
+            loading={loading}
+            canApply={hasPendingMonthly}
+            canClear={canClearMonthly}
+            onClear={handleMonthlyClear}
+          />
+        </form>
 
         <div className="report-controls-right">
           <button
@@ -262,7 +323,7 @@ export function MonthlyReportsPage({
             </div>
             <div className="tkd-head-titles">
               <h2>Month-wise Royalty Trend</h2>
-              <p>Click or choose any month above to inspect its breakdown. Selected month highlighted in pink.</p>
+              <p>Choose Year &amp; Month above and click GO to inspect another month. Selected month highlighted in pink.</p>
             </div>
           </div>
           <span className="chart-label">{trendChartData.length} MONTHS</span>
@@ -287,7 +348,11 @@ export function MonthlyReportsPage({
               cursor="pointer"
               onClick={(barData) => {
                 const pk = barData?.periodKey || barData?.payload?.periodKey;
-                if (pk) setSelectedPeriod(pk);
+                const yr = barData?.year || barData?.payload?.year || pk?.slice(0, 4);
+                if (pk) {
+                  if (yr) setDraftYear(yr);
+                  setDraftPeriod(pk);
+                }
               }}
             >
               {trendChartData.map((entry) => (
@@ -397,7 +462,9 @@ export function YearlyReportsPage({
   onDownloadCsv,
   exportBusy,
 }) {
-  const [selectedYear, setSelectedYear] = useState("");
+  const [defaultYear, setDefaultYear] = useState("");
+  const [draftYear, setDraftYear] = useState("");
+  const [requestedYear, setRequestedYear] = useState("");
   const [periodData, setPeriodData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -410,12 +477,14 @@ export function YearlyReportsPage({
       try {
         const res = await fetchPeriodAnalytics({
           mode: "yearly",
-          year: selectedYear,
+          year: requestedYear,
         });
         if (!active) return;
         setPeriodData(res);
-        if (res.yearly?.selectedYear && !selectedYear) {
-          setSelectedYear(res.yearly.selectedYear);
+        const resolvedYr = res.yearly?.selectedYear || "";
+        if (!requestedYear && resolvedYr) {
+          setDefaultYear((prev) => prev || resolvedYr);
+          setDraftYear((prev) => prev || resolvedYr);
         }
       } catch (err) {
         if (!active) return;
@@ -428,7 +497,7 @@ export function YearlyReportsPage({
     return () => {
       active = false;
     };
-  }, [selectedYear]);
+  }, [requestedYear]);
 
   if (loading && !periodData) {
     return (
@@ -455,6 +524,25 @@ export function YearlyReportsPage({
 
   const { availableYears = [], yearly } = periodData;
   const activeYear = yearly.selectedYear;
+  const currentDraftYear = draftYear || activeYear;
+  const hasPendingYearly = currentDraftYear !== activeYear;
+  const canClearYearly =
+    hasPendingYearly || Boolean(defaultYear && activeYear !== defaultYear);
+
+  const handleYearlyGo = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (loading || !hasPendingYearly) return;
+    setRequestedYear(currentDraftYear);
+  };
+
+  const handleYearlyClear = () => {
+    const defYr = defaultYear || availableYears[availableYears.length - 1] || "";
+    setDraftYear(defYr);
+    if (activeYear !== defYr) {
+      setRequestedYear(defYr);
+    }
+  };
+
   const yAnalytics = yearly.analytics;
   const comp = yearly.comparison;
 
@@ -469,15 +557,15 @@ export function YearlyReportsPage({
 
   return (
     <div className="user-page-stack">
-      {/* Year Selector + Downloads */}
+      {/* Year Selector (applies on GO) + Downloads */}
       <div className="panel report-controls-card">
-        <div className="report-controls-left">
+        <form className="report-controls-left" onSubmit={handleYearlyGo}>
           <div className="control-group">
             <label htmlFor="yearly-year-select">Reporting Year</label>
             <select
               id="yearly-year-select"
-              value={activeYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
+              value={currentDraftYear}
+              onChange={(e) => setDraftYear(e.target.value)}
             >
               {availableYears.map((yr) => (
                 <option key={yr} value={yr}>
@@ -486,7 +574,18 @@ export function YearlyReportsPage({
               ))}
             </select>
           </div>
-        </div>
+
+          {hasPendingYearly && (
+            <span className="pending-filter-badge">Click GO to apply</span>
+          )}
+
+          <FilterActionButtons
+            loading={loading}
+            canApply={hasPendingYearly}
+            canClear={canClearYearly}
+            onClear={handleYearlyClear}
+          />
+        </form>
 
         <div className="report-controls-right">
           <button

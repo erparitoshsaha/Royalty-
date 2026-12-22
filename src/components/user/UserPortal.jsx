@@ -56,6 +56,7 @@ export default function UserPortal({
 }) {
   const [summaryAnalytics, setSummaryAnalytics] = useState(EMPTY_ANALYTICS);
   const [filterOptions, setFilterOptions] = useState(EMPTY_FILTER_OPTIONS);
+  const [initialScopedOptions, setInitialScopedOptions] = useState(null);
   const [authorizedCount, setAuthorizedCount] = useState(0);
   const [mappingStatus, setMappingStatus] = useState("MAPPED_ACTIVE");
   const [recentRows, setRecentRows] = useState([]);
@@ -73,6 +74,7 @@ export default function UserPortal({
       ]);
       setSummaryAnalytics(sumRes.analytics || EMPTY_ANALYTICS);
       setFilterOptions(sumRes.filterOptions || EMPTY_FILTER_OPTIONS);
+      setInitialScopedOptions(sumRes.scopedOptions || null);
       setAuthorizedCount(sumRes.authorizedCount || 0);
       setMappingStatus(sumRes.mappingStatus || "MAPPED_ACTIVE");
       setRecentRows(recentRes.rows || []);
@@ -261,13 +263,17 @@ export default function UserPortal({
       )}
 
       {page === "Countries" && (
-        <CountriesPage filterOptions={filterOptions} />
+        <CountriesPage
+          filterOptions={filterOptions}
+          initialScopedOptions={initialScopedOptions}
+        />
       )}
 
       {page === "Platforms" && (
         <PlatformsPage
           hasPlatformData={Boolean(summaryAnalytics?.hasPlatformData)}
           filterOptions={filterOptions}
+          initialScopedOptions={initialScopedOptions}
           onNavigate={onNavigate}
           onDownloadExcel={handleDownloadExcel}
           onDownloadCsv={handleDownloadCsv}

@@ -22,6 +22,7 @@ import {
 } from "../utils/decimal";
 import { formatCommaSeparatedNames } from "../utils/analytics";
 import { sortTransactions } from "../utils/filters";
+import FilterActionButtons from "./FilterActionButtons";
 
 const DEFAULT_KEYS = [
   "country",
@@ -41,6 +42,8 @@ export default function TransactionTable({
   subtitle = "Actual metadata fields preserved from the active dataset.",
   searchQuery,
   onSearchChange,
+  onSearchClear,
+  loading = false,
   onExportExcel,
   onExportCsv,
   onViewAll,
@@ -66,6 +69,30 @@ export default function TransactionTable({
   const sortKey = isServerPaged ? serverSortKey || "royalty" : localSortKey;
   const sortDir = isServerPaged ? serverSortDir || "desc" : localSortDir;
   const pageSize = isServerPaged ? serverPageSize || 15 : localPageSize;
+
+  const [draftQuery, setDraftQuery] = useState(searchQuery || "");
+
+  useEffect(() => {
+    setDraftQuery(searchQuery || "");
+  }, [searchQuery]);
+
+  const appliedSearchNorm = String(searchQuery || "").trim();
+  const canApplySearch = draftQuery.trim() !== appliedSearchNorm;
+  const canClearSearch = Boolean(draftQuery.trim() || appliedSearchNorm);
+
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    if (loading || !canApplySearch) return;
+    if (onSearchChange) onSearchChange(draftQuery.trim());
+    handleSetPage(1);
+  };
+
+  const handleSearchClear = () => {
+    setDraftQuery("");
+    if (onSearchClear) onSearchClear();
+    else if (onSearchChange) onSearchChange("");
+    handleSetPage(1);
+  };
 
   useEffect(() => {
     if (!isServerPaged) setLocalPage(1);
@@ -190,17 +217,24 @@ export default function TransactionTable({
             </div>
           </div>
           <div className="table-actions">
-            <div className="searchbox">
-              <Search size={15} />
-              <input
-                placeholder="Search song, ISRC, artist, label, country..."
-                value={searchQuery}
-                onChange={(e) => {
-                  onSearchChange(e.target.value);
-                  handleSetPage(1);
-                }}
+            <form className="table-search-form" onSubmit={handleSearchSubmit}>
+              <div className="searchbox">
+                <Search size={15} />
+                <input
+                  aria-label="Search transactions"
+                  placeholder="Search song, ISRC, artist, label..."
+                  value={draftQuery}
+                  onChange={(e) => setDraftQuery(e.target.value)}
+                />
+              </div>
+              <FilterActionButtons
+                compact
+                loading={loading}
+                canApply={canApplySearch}
+                canClear={canClearSearch}
+                onClear={handleSearchClear}
               />
-            </div>
+            </form>
             <button
               type="button"
               className={`secondary-btn compact ${showAllCols ? "active-toggle" : ""}`}

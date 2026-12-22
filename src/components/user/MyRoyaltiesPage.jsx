@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +18,18 @@ import { fetchRoyaltyTransactions } from "../../utils/apiClient";
 import { formatCount, formatScaledDecimal } from "../../utils/decimal";
 import { formatCommaSeparatedNames } from "../../utils/analytics";
 import { parseReportingPeriod } from "../../utils/period";
+import FilterActionButtons, {
+  areFiltersEqual,
+  hasActiveFilters,
+  validateFilterDraft,
+} from "../FilterActionButtons";
+
+const DEFAULT_MY_ROYALTIES_FILTERS = {
+  artist: "ALL",
+  album: "ALL",
+  royaltyMonth: "ALL",
+  q: "",
+};
 
 export default function MyRoyaltiesPage({
   filterOptions,
@@ -25,11 +37,13 @@ export default function MyRoyaltiesPage({
   onDownloadCsv,
   exportBusy,
 }) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [country, setCountry] = useState("ALL");
-  const [artist, setArtist] = useState("ALL");
-  const [album, setAlbum] = useState("ALL");
-  const [royaltyMonth, setRoyaltyMonth] = useState("ALL");
+  const [draftFilters, setDraftFilters] = useState(() => ({
+    ...DEFAULT_MY_ROYALTIES_FILTERS,
+  }));
+  const [appliedFilters, setAppliedFilters] = useState(() => ({
+    ...DEFAULT_MY_ROYALTIES_FILTERS,
+  }));
+  const [filterError, setFilterError] = useState("");
 
   const [sortKey, setSortKey] = useState("royalty");
   const [sortDir, setSortDir] = useState("desc");
@@ -45,13 +59,17 @@ export default function MyRoyaltiesPage({
   const [inspectedRow, setInspectedRow] = useState(null);
   const [showTechDetails, setShowTechDetails] = useState(false);
 
-  const activeFilters = {
-    country,
-    artist,
-    album,
-    royaltyMonth,
-    q: searchQuery,
-  };
+  const hasPendingChanges = useMemo(
+    () => !areFiltersEqual(draftFilters, appliedFilters),
+    [draftFilters, appliedFilters]
+  );
+
+  const canClearFilters = useMemo(
+    () =>
+      hasActiveFilters(draftFilters, DEFAULT_MY_ROYALTIES_FILTERS) ||
+      hasActiveFilters(appliedFilters, DEFAULT_MY_ROYALTIES_FILTERS),
+    [draftFilters, appliedFilters]
+  );
 
   useEffect(() => {
     let active = true;
@@ -59,7 +77,7 @@ export default function MyRoyaltiesPage({
       setLoading(true);
       setErrorMsg("");
       try {
-        const res = await fetchRoyaltyTransactions(activeFilters, {
+        const res = await fetchRoyaltyTransactions(appliedFilters, {
           sortKey,
           sortDir,
           page,
@@ -80,7 +98,7 @@ export default function MyRoyaltiesPage({
     return () => {
       active = false;
     };
-  }, [country, artist, album, royaltyMonth, searchQuery, sortKey, sortDir, page, pageSize]);
+  }, [appliedFilters, sortKey, sortDir, page, pageSize]);
 
   const toggleSort = (key) => {
     if (sortKey === key) {
@@ -92,12 +110,29 @@ export default function MyRoyaltiesPage({
     setPage(1);
   };
 
+  const updateDraft = (key, value) => {
+    setFilterError("");
+    setDraftFilters((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleGoSubmit = (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    const check = validateFilterDraft(draftFilters);
+    if (!check.valid) {
+      setFilterError(check.error);
+      return;
+    }
+    setFilterError("");
+    if (areFiltersEqual(check.filters, appliedFilters)) return;
+    setDraftFilters(check.filters);
+    setAppliedFilters(check.filters);
+    setPage(1);
+  };
+
   const resetFilters = () => {
-    setSearchQuery("");
-    setCountry("ALL");
-    setArtist("ALL");
-    setAlbum("ALL");
-    setRoyaltyMonth("ALL");
+    setFilterError("");
+    setDraftFilters({ ...DEFAULT_MY_ROYALTIES_FILTERS });
+    setAppliedFilters({ ...DEFAULT_MY_ROYALTIES_FILTERS });
     setPage(1);
   };
 
@@ -116,8 +151,8 @@ export default function MyRoyaltiesPage({
 
   return (
     <div className="user-page-stack">
-      {/* Simple User Filter Bar */}
-      <div className="filter-bar">
+      {/* Simple User Filter Bar (Country filter removed; applies only on GO) */}
+      <form className="filter-bar" onSubmit={handleGoSubmit}>
         <div className="filter-title">
           <SlidersHorizontal size={15} />
           <span>Find Royalties</span>
@@ -127,41 +162,16 @@ export default function MyRoyaltiesPage({
           <Search size={14} />
           <input
             aria-label="Search my royalties"
-            placeholder="Search by song, artist, album, or country..."
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setPage(1);
-            }}
+            placeholder="Search by song, artist, or album..."
+            value={draftFilters.q}
+            onChange={(e) => updateDraft("q", e.target.value)}
           />
         </div>
 
         <select
-          aria-label="Filter by Country"
-          value={country}
-          onChange={(e) => {
-            setCountry(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="ALL">All Countries ({(filterOptions?.countries || []).length})</option>
-          {(filterOptions?.countries || []).map((c) => {
-            const region = getCountryDisplayName(c);
-            return (
-              <option key={c} value={c}>
-                {region && region !== c ? `${region} (${c})` : c}
-              </option>
-            );
-          })}
-        </select>
-
-        <select
           aria-label="Filter by Artist"
-          value={artist}
-          onChange={(e) => {
-            setArtist(e.target.value);
-            setPage(1);
-          }}
+          value={draftFilters.artist}
+          onChange={(e) => updateDraft("artist", e.target.value)}
         >
           <option value="ALL">All Artists ({(filterOptions?.artists || []).length})</option>
           {(filterOptions?.artists || []).map((a) => (
@@ -173,11 +183,8 @@ export default function MyRoyaltiesPage({
 
         <select
           aria-label="Filter by Album"
-          value={album}
-          onChange={(e) => {
-            setAlbum(e.target.value);
-            setPage(1);
-          }}
+          value={draftFilters.album}
+          onChange={(e) => updateDraft("album", e.target.value)}
         >
           <option value="ALL">All Albums ({(filterOptions?.albums || []).length})</option>
           {(filterOptions?.albums || []).map((al) => (
@@ -190,11 +197,8 @@ export default function MyRoyaltiesPage({
         {periodMonths.length > 0 && (
           <select
             aria-label="Filter by Royalty Period"
-            value={royaltyMonth}
-            onChange={(e) => {
-              setRoyaltyMonth(e.target.value);
-              setPage(1);
-            }}
+            value={draftFilters.royaltyMonth}
+            onChange={(e) => updateDraft("royaltyMonth", e.target.value)}
           >
             <option value="ALL">All Periods ({periodMonths.length})</option>
             {periodMonths.map((pm) => (
@@ -205,12 +209,21 @@ export default function MyRoyaltiesPage({
           </select>
         )}
 
-        <button type="button" className="reset-btn" onClick={resetFilters}>
-          Reset
-        </button>
-      </div>
+        {hasPendingChanges && (
+          <span className="pending-filter-badge">Click GO to apply</span>
+        )}
 
-      {errorMsg && <div className="warning-banner">{errorMsg}</div>}
+        <FilterActionButtons
+          loading={loading}
+          canApply={hasPendingChanges}
+          canClear={canClearFilters}
+          onClear={resetFilters}
+        />
+      </form>
+
+      {(errorMsg || filterError) && (
+        <div className="warning-banner">{filterError || errorMsg}</div>
+      )}
 
       <section className="panel table-panel">
         <div className="panel-title table-heading">
@@ -245,7 +258,7 @@ export default function MyRoyaltiesPage({
               type="button"
               className="secondary-btn compact"
               disabled={totalRows === 0}
-              onClick={() => onDownloadCsv(activeFilters, "TKD_My_Royalties.csv")}
+              onClick={() => onDownloadCsv(appliedFilters, "TKD_My_Royalties.csv")}
             >
               <Download size={14} /> CSV
             </button>
@@ -253,7 +266,7 @@ export default function MyRoyaltiesPage({
               type="button"
               className="secondary-btn compact"
               disabled={totalRows === 0 || exportBusy}
-              onClick={() => onDownloadExcel(activeFilters, "TKD_My_Royalties.xlsx")}
+              onClick={() => onDownloadExcel(appliedFilters, "TKD_My_Royalties.xlsx")}
             >
               <Download size={14} /> Excel
             </button>
